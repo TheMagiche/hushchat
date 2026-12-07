@@ -13,6 +13,7 @@ import {
   Trash2,
   Server,
   EyeOff,
+  Languages,
   Check,
   Laptop,
   Monitor,
@@ -141,6 +142,18 @@ export default function SettingsPage() {
               Hide my IP (Relay only via TURN)
             </span>
           </label>
+        </div>
+
+        <div className="bg-card border border-border rounded-2xl p-5 space-y-3">
+          <div className="flex items-center gap-2">
+            <Languages className="w-4 h-4 text-sky-400" />
+            <h2 className="font-semibold text-sm">On-device translation</h2>
+          </div>
+          <p className="text-xs text-muted-foreground leading-relaxed">
+            Translate is optional and only runs when you tap it on a message. It uses your browser&apos;s
+            on-device Translator after decrypt. Message text is never sent to a translation server, and
+            translations are not written into the signed chat protocol.
+          </p>
         </div>
 
         {/* Backup & Export */}

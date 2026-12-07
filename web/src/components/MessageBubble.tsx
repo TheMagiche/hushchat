@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { MessageRecord } from '../db/schema';
 import { MarkdownRenderer } from './Markdown';
 import { formatTime } from '../lib/utils';
-import { CheckCheck, ShieldCheck, Download, FileText, Trash2 } from 'lucide-react';
+import { CheckCheck, ShieldCheck, Download, FileText, Languages, Trash2 } from 'lucide-react';
+import { TranslationUnavailableError, translateOnDevice } from '../lib/translate';
 
 interface MessageBubbleProps {
   message: MessageRecord;
@@ -26,6 +27,11 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   onDelete,
 }) => {
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [translatedText, setTranslatedText] = useState<string | null>(null);
+  const [showTranslation, setShowTranslation] = useState(false);
+  const [translateBusy, setTranslateBusy] = useState(false);
+  const [translateError, setTranslateError] = useState<string | null>(null);
+  const [sourceLanguage, setSourceLanguage] = useState<string | null>(null);
 
   const rawBody = (message.body || {}) as any;
   const file = rawBody.File || rawBody.file;
@@ -51,6 +57,39 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
     }
   };
 
+  const handleTranslate = async () => {
+    if (!text) return;
+    if (showTranslation) {
+      setShowTranslation(false);
+      return;
+    }
+    if (translatedText) {
+      setShowTranslation(true);
+      return;
+    }
+
+    setTranslateBusy(true);
+    setTranslateError(null);
+    try {
+      const result = await translateOnDevice(text);
+      if (result.skipped) {
+        setTranslateError('Already in your language.');
+        return;
+      }
+      setTranslatedText(result.text);
+      setSourceLanguage(result.sourceLanguage);
+      setShowTranslation(true);
+    } catch (err) {
+      const fallback =
+        err instanceof TranslationUnavailableError
+          ? err.message
+          : 'Could not translate this message on-device.';
+      setTranslateError(fallback);
+    } finally {
+      setTranslateBusy(false);
+    }
+  };
+
   return (
     <div className={`group relative flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}>
       <div className="flex items-center gap-1.5 mb-1 px-1">
@@ -63,6 +102,24 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
         <span title="Cryptographically signed & verified">
           <ShieldCheck className="w-3 h-3 text-emerald-400" />
         </span>
+
+        {text && (
+          <button
+            type="button"
+            onClick={handleTranslate}
+            disabled={translateBusy}
+            className={`opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity p-0.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground text-[10px] flex items-center gap-1 ${
+              showTranslation || translateBusy ? '!opacity-100' : ''
+            }`}
+            title={showTranslation ? 'Show original' : 'Translate on this device'}
+            aria-label={showTranslation ? 'Show original message' : 'Translate message on this device'}
+          >
+            <Languages className="w-3 h-3" />
+            <span>
+              {translateBusy ? 'Translating…' : showTranslation ? 'Original' : 'Translate'}
+            </span>
+          </button>
+        )}
 
         {/* Delete message button */}
         {onDelete && (
@@ -153,7 +210,22 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
         )}
 
         {/* Text rendering with sender contrast support */}
-        {text && <MarkdownRenderer content={text} isSelf={isSelf} />}
+        {text && (
+          <MarkdownRenderer
+            content={showTranslation && translatedText ? translatedText : text}
+            isSelf={isSelf}
+          />
+        )}
+        {showTranslation && sourceLanguage && (
+          <p className={`text-[10px] ${isSelf ? 'text-primary-foreground/70' : 'text-muted-foreground'}`}>
+            Translated on-device from {sourceLanguage}
+          </p>
+        )}
+        {translateError && (
+          <p className={`text-[10px] ${isSelf ? 'text-primary-foreground/70' : 'text-muted-foreground'}`}>
+            {translateError}
+          </p>
+        )}
       </div>
 
       {isSelf && (
