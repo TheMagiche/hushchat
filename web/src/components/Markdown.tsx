@@ -11,7 +11,7 @@ interface MarkdownRendererProps {
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, isSelf = false }) => {
   return (
     <div
-      className={`prose prose-sm max-w-none break-words leading-relaxed ${
+      className={`prose prose-sm max-w-none break-words leading-relaxed select-text ${
         isSelf
           ? 'prose-invert text-primary-foreground'
           : 'prose-invert text-foreground'

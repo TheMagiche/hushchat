@@ -2,8 +2,12 @@ import React, { useState } from 'react';
 import { MessageRecord } from '../db/schema';
 import { MarkdownRenderer } from './Markdown';
 import { formatTime } from '../lib/utils';
-import { CheckCheck, ShieldCheck, Download, FileText, Languages, Trash2 } from 'lucide-react';
-import { TranslationUnavailableError, translateOnDevice } from '../lib/translate';
+import { Check, CheckCheck, Copy, ShieldCheck, Download, FileText, Languages, Trash2 } from 'lucide-react';
+import {
+  TranslationUnavailableError,
+  setBrowserFallbackEnabled,
+  translateOnDevice,
+} from '../lib/translate';
 
 interface MessageBubbleProps {
   message: MessageRecord;
@@ -27,10 +31,13 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   onDelete,
 }) => {
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [translatedText, setTranslatedText] = useState<string | null>(null);
   const [showTranslation, setShowTranslation] = useState(false);
   const [translateBusy, setTranslateBusy] = useState(false);
+  const [translateProgress, setTranslateProgress] = useState<number | null>(null);
   const [translateError, setTranslateError] = useState<string | null>(null);
+  const [offerFallback, setOfferFallback] = useState(false);
   const [sourceLanguage, setSourceLanguage] = useState<string | null>(null);
 
   const rawBody = (message.body || {}) as any;
@@ -57,6 +64,59 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
     }
   };
 
+  const handleCopy = async () => {
+    if (!text) return;
+    try {
+      await navigator.clipboard?.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard API may be blocked in some contexts; OS long-press selection still works.
+    }
+  };
+
+  const runTranslate = async (allowFallback?: boolean) => {
+    if (!text) return;
+    setTranslateBusy(true);
+    setTranslateProgress(null);
+    setTranslateError(null);
+    setOfferFallback(false);
+    try {
+      const result = await translateOnDevice(text, undefined, {
+        force: true,
+        allowFallback,
+        onProgress: (info) => {
+          if (typeof info.progress === 'number') {
+            setTranslateProgress(info.progress);
+          }
+        },
+      });
+      if (result.skipped) {
+        setTranslateError('Already in your language.');
+        return;
+      }
+      setTranslatedText(result.text);
+      setSourceLanguage(result.sourceLanguage);
+      setShowTranslation(true);
+    } catch (err) {
+      if (err instanceof TranslationUnavailableError && err.canUseFallback) {
+        setOfferFallback(true);
+        setTranslateError(
+          'Long-press text to use your phone’s Translate, or try the free local browser fallback.'
+        );
+      } else {
+        const fallback =
+          err instanceof TranslationUnavailableError
+            ? err.message
+            : 'Could not translate this message on-device.';
+        setTranslateError(fallback);
+      }
+    } finally {
+      setTranslateBusy(false);
+      setTranslateProgress(null);
+    }
+  };
+
   const handleTranslate = async () => {
     if (!text) return;
     if (showTranslation) {
@@ -67,27 +127,12 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
       setShowTranslation(true);
       return;
     }
+    await runTranslate();
+  };
 
-    setTranslateBusy(true);
-    setTranslateError(null);
-    try {
-      const result = await translateOnDevice(text);
-      if (result.skipped) {
-        setTranslateError('Already in your language.');
-        return;
-      }
-      setTranslatedText(result.text);
-      setSourceLanguage(result.sourceLanguage);
-      setShowTranslation(true);
-    } catch (err) {
-      const fallback =
-        err instanceof TranslationUnavailableError
-          ? err.message
-          : 'Could not translate this message on-device.';
-      setTranslateError(fallback);
-    } finally {
-      setTranslateBusy(false);
-    }
+  const handleEnableFallbackAndTranslate = async () => {
+    setBrowserFallbackEnabled(true);
+    await runTranslate(true);
   };
 
   return (
@@ -104,21 +149,42 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
         </span>
 
         {text && (
-          <button
-            type="button"
-            onClick={handleTranslate}
-            disabled={translateBusy}
-            className={`opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity p-0.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground text-[10px] flex items-center gap-1 ${
-              showTranslation || translateBusy ? '!opacity-100' : ''
-            }`}
-            title={showTranslation ? 'Show original' : 'Translate on this device'}
-            aria-label={showTranslation ? 'Show original message' : 'Translate message on this device'}
-          >
-            <Languages className="w-3 h-3" />
-            <span>
-              {translateBusy ? 'Translating…' : showTranslation ? 'Original' : 'Translate'}
-            </span>
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={handleTranslate}
+              disabled={translateBusy}
+              className={`opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity p-0.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground text-[10px] flex items-center gap-1 ${
+                showTranslation || translateBusy ? '!opacity-100' : ''
+              }`}
+              title={showTranslation ? 'Show original' : 'Translate on this device'}
+              aria-label={showTranslation ? 'Show original message' : 'Translate message on this device'}
+            >
+              <Languages className="w-3 h-3" />
+              <span>
+                {translateBusy
+                  ? translateProgress !== null
+                    ? `Loading ${translateProgress}%`
+                    : 'Translating…'
+                  : showTranslation
+                    ? 'Original'
+                    : 'Translate'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCopy}
+              className={`opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity p-0.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground text-[10px] flex items-center gap-1 ${
+                copied ? '!opacity-100 text-emerald-400' : ''
+              }`}
+              title="Copy message text (for OS translate or paste)"
+              aria-label="Copy message text"
+            >
+              {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+              <span>{copied ? 'Copied' : 'Copy'}</span>
+            </button>
+          </>
         )}
 
         {/* Delete message button */}
@@ -222,9 +288,24 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
           </p>
         )}
         {translateError && (
-          <p className={`text-[10px] ${isSelf ? 'text-primary-foreground/70' : 'text-muted-foreground'}`}>
-            {translateError}
-          </p>
+          <div className="space-y-1.5 pt-0.5">
+            <p className={`text-[10px] ${isSelf ? 'text-primary-foreground/80' : 'text-muted-foreground'}`}>
+              {translateError}
+            </p>
+            {offerFallback && !translateBusy && (
+              <button
+                type="button"
+                onClick={handleEnableFallbackAndTranslate}
+                className={`text-[10px] font-medium underline underline-offset-2 ${
+                  isSelf
+                    ? 'text-primary-foreground hover:opacity-80'
+                    : 'text-primary hover:text-primary/80'
+                }`}
+              >
+                Use free local fallback
+              </button>
+            )}
+          </div>
         )}
       </div>
 

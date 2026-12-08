@@ -5,6 +5,10 @@ import Link from 'next/link';
 import { useChatStore } from '@/state/store';
 import { platform } from '@/platform';
 import {
+  getTranslationPrefs,
+  setBrowserFallbackEnabled,
+} from '@/lib/translate';
+import {
   ArrowLeft,
   User,
   Shield,
@@ -27,10 +31,19 @@ export default function SettingsPage() {
   const [name, setName] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [hideIP, setHideIP] = useState(false);
+  const [browserFallback, setBrowserFallback] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
 
   useEffect(() => {
     initApp();
+    setBrowserFallback(getTranslationPrefs().browserFallbackEnabled);
+    const syncPrefs = () => {
+      setBrowserFallback(getTranslationPrefs().browserFallbackEnabled);
+    };
+    window.addEventListener('hushchat:translation-prefs-changed', syncPrefs);
+    return () => {
+      window.removeEventListener('hushchat:translation-prefs-changed', syncPrefs);
+    };
   }, [initApp]);
 
   useEffect(() => {
@@ -150,10 +163,33 @@ export default function SettingsPage() {
             <h2 className="font-semibold text-sm">On-device translation</h2>
           </div>
           <p className="text-xs text-muted-foreground leading-relaxed">
-            Translate is optional and only runs when you tap it on a message. It uses your browser&apos;s
-            on-device Translator after decrypt. Message text is never sent to a translation server, and
-            translations are not written into the signed chat protocol.
+            Translate is strictly on-demand and only runs when you tap it on a message. On phones, you can
+            always long-press message text (or tap Copy) to use your iOS or Android built-in OS Translate.
+            Decrypted message text is never sent to a translation server or subscription API, and translations
+            are never written into the signed chat protocol.
           </p>
+          <label className="flex items-start gap-3 cursor-pointer pt-1">
+            <input
+              type="checkbox"
+              checked={browserFallback}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setBrowserFallback(next);
+                setBrowserFallbackEnabled(next);
+              }}
+              className="mt-0.5 w-4 h-4 rounded text-primary focus:ring-primary bg-background border-border"
+            />
+            <span className="text-xs text-foreground leading-relaxed">
+              <span className="font-medium block">
+                Enable free on-device browser fallback (Opus-MT WASM)
+              </span>
+              <span className="text-muted-foreground">
+                Optional for phones and browsers without the native Translator API. Downloads an open-source
+                language-pair model (~30–100 MB once into browser cache) and translates completely offline in
+                your browser with zero subscription or API key.
+              </span>
+            </span>
+          </label>
         </div>
 
         {/* Backup & Export */}

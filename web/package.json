@@ -10,8 +10,10 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "@tanstack/react-virtual": "^3.13.2",
     "clsx": "^2.1.1",
+    "eld": "^2.1.1",
     "idb": "^8.0.2",
     "lucide-react": "^1.16.0",
     "next": "^15.2.1",
