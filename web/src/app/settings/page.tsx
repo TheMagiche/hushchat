@@ -24,7 +24,10 @@ import {
   Terminal,
   Smartphone,
   ExternalLink,
+  Volume2,
 } from 'lucide-react';
+import { isSoundEnabled, setSoundEnabled } from '@/lib/sounds';
+import { toast } from 'sonner';
 
 export default function SettingsPage() {
   const { identity, setProfileName, initApp } = useChatStore();
@@ -32,11 +35,13 @@ export default function SettingsPage() {
   const [passphrase, setPassphrase] = useState('');
   const [hideIP, setHideIP] = useState(false);
   const [browserFallback, setBrowserFallback] = useState(false);
+  const [soundAlerts, setSoundAlerts] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
 
   useEffect(() => {
     initApp();
     setBrowserFallback(getTranslationPrefs().browserFallbackEnabled);
+    setSoundAlerts(isSoundEnabled());
     const syncPrefs = () => {
       setBrowserFallback(getTranslationPrefs().browserFallbackEnabled);
     };
@@ -58,6 +63,16 @@ export default function SettingsPage() {
     await setProfileName(name.trim());
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2000);
+  };
+
+  const handleSoundAlertsChange = async (enabled: boolean) => {
+    try {
+      await setSoundEnabled(enabled);
+      setSoundAlerts(enabled);
+    } catch (error) {
+      console.error('Failed to save sound alert preference:', error);
+      toast.error('Could not save sound alert preference.');
+    }
   };
 
   const handleExportBackup = async () => {
@@ -130,6 +145,27 @@ export default function SettingsPage() {
               {savedNotice ? 'Saved!' : 'Save Display Name'}
             </button>
           </form>
+        </div>
+
+        <div className="bg-card border border-border rounded-2xl p-5 space-y-3">
+          <div className="flex items-center gap-2">
+            <Volume2 className="w-4 h-4 text-primary" />
+            <h2 className="font-semibold text-sm">Sound alerts</h2>
+          </div>
+          <p className="text-xs text-muted-foreground leading-relaxed">
+            Play subtle sounds when sending or receiving messages, joining rooms, when peers join, and when contacts are added. Sounds are enabled by default and this preference is saved on this device.
+          </p>
+          <label className="flex items-center gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={soundAlerts}
+              onChange={(e) => {
+                void handleSoundAlertsChange(e.target.checked);
+              }}
+              className="w-4 h-4 rounded text-primary focus:ring-primary bg-background border-border"
+            />
+            <span className="text-xs font-medium text-foreground">Enable interactive sounds</span>
+          </label>
         </div>
 
         {/* IP Privacy Card */}

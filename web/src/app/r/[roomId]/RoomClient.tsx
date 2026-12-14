@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { toast } from 'sonner';
+import { playInteractionSound } from '@/lib/sounds';
 
 export default function RoomClient() {
   const params = useParams();
@@ -70,6 +71,7 @@ export default function RoomClient() {
   const [showMobileMenu, setShowMobileMenu] = useState(false);
   const transportRef = useRef<MeshTransport | null>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
+  const joinedRoomSoundRef = useRef<string | null>(null);
 
   useEffect(() => {
     initApp();
@@ -142,6 +144,10 @@ export default function RoomClient() {
 
     transport.init(peerjsId).then(() => {
       transport.joinRoom(roomId, secretKey);
+      if (joinedRoomSoundRef.current !== roomId) {
+        joinedRoomSoundRef.current = roomId;
+        playInteractionSound('navigate');
+      }
     });
 
     return () => {

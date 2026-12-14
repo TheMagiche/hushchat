@@ -6,6 +6,7 @@ import { useChatStore } from '@/state/store';
 import { MeshTransport } from '@/chat-core/transport';
 import { MessageList } from '@/components/MessageList';
 import { Composer } from '@/components/Composer';
+import { playInteractionSound } from '@/lib/sounds';
 
 function EmbedContent() {
   const searchParams = useSearchParams();
@@ -16,6 +17,7 @@ function EmbedContent() {
     useChatStore();
 
   const transportRef = useRef<MeshTransport | null>(null);
+  const joinedRoomSoundRef = useRef<string | null>(null);
 
   useEffect(() => {
     initApp();
@@ -46,6 +48,10 @@ function EmbedContent() {
 
     transport.init(peerjsId).then(() => {
       transport.joinRoom(room);
+      if (joinedRoomSoundRef.current !== room) {
+        joinedRoomSoundRef.current = room;
+        playInteractionSound('navigate');
+      }
     });
 
     return () => {

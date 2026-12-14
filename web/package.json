@@ -13,6 +13,7 @@
     "@huggingface/transformers": "^4.3.2",
     "@tanstack/react-virtual": "^3.13.2",
     "clsx": "^2.1.1",
+    "cuelume": "^0.2.10",
     "eld": "^2.1.1",
     "idb": "^8.0.2",
     "lucide-react": "^1.16.0",

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { initWasm, WasmModule } from '../wasm/loader';
 import { WasmIdentity } from '../wasm/pkg/peerchat_wasm';
 import { getDB, IdentityRecord, ContactRecord, ConversationRecord, MessageRecord } from '../db/schema';
+import { playInteractionSound } from '../lib/sounds';
 
 export interface PeerItem {
   userId: string;
@@ -215,6 +216,15 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     const { messages, conversations, identity } = get();
     const exists = messages.some((m) => m.id === msg.id);
     if (exists) return;
+    const bodyObj = msg.body as {
+      Text?: { markdown: string };
+      File?: { name: string };
+      Delete?: { target: string };
+      System?: unknown;
+    };
+    if (bodyObj?.Text || bodyObj?.File) {
+      playInteractionSound(msg.author === identity?.userId ? 'tap' : 'ready');
+    }
 
     let convId = normalizeConvId(msg.conversation);
     // Normalize DM conversation ID so incoming DM messages are stored under dm:<remoteAuthor>
@@ -231,13 +241,6 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
     // Update conversation preview
     const existingConv = conversations.find((c) => c.id === convId);
-    const bodyObj = msg.body as {
-      Text?: { markdown: string };
-      File?: { name: string };
-      Delete?: { target: string };
-      System?: unknown;
-    };
-
     if (bodyObj?.Delete?.target) {
       // If this message is a delete instruction, remove the target
       await get().deleteMessage(bodyObj.Delete.target, convId);
@@ -349,9 +352,12 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   },
 
   addPeer: (peer: PeerItem) => {
-    const peers = new Map(get().peers);
+    const currentPeers = get().peers;
+    const isNewPeer = !currentPeers.has(peer.userId);
+    const peers = new Map(currentPeers);
     peers.set(peer.userId, peer);
     set({ peers });
+    if (isNewPeer) playInteractionSound('ready');
   },
 
   removePeer: (userId: string) => {
@@ -383,9 +389,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
   addContact: async (contact: ContactRecord) => {
     const db = await getDB();
+    const isNewContact = !(await db.get('contacts', contact.userId));
     await db.put('contacts', contact);
     const contacts = await db.getAll('contacts');
     set({ contacts });
+    if (isNewContact) playInteractionSound('success');
   },
 
   updateContactProfile: async (userId: string, name: string, ed25519Pub?: Uint8Array) => {
