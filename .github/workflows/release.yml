@@ -54,15 +54,19 @@ jobs:
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
 
-      - name: Install Web Dependencies
-        working-directory: ./web
-        run: npm ci
-
       - name: Build Rust WASM Core
         shell: bash
         run: |
           chmod +x ./scripts/build-wasm.sh
           ./scripts/build-wasm.sh
+
+      - name: Install Web Dependencies
+        working-directory: ./web
+        run: npm ci
+
+      - name: Verify Tauri Web Build Dependencies
+        working-directory: ./src-tauri
+        run: npm --prefix ../web exec -- next --version
 
       - name: Build Tauri App & Publish Release
         uses: tauri-apps/tauri-action@v0

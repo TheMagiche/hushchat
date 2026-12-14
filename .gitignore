@@ -4,3 +4,4 @@
 /web/out
 /uploads
 /.env
+.DS_Store
