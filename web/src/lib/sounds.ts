@@ -22,6 +22,10 @@ export function isSoundEnabled(): boolean {
   return soundsEnabled;
 }
 
+export function unlockInteractionSounds(): void {
+  void unlock();
+}
+
 export function playInteractionSound(name: SoundName): void {
   if (soundsEnabled) play(name, { emphasis: 'subtle' });
 }

@@ -107,7 +107,6 @@ export default function RoomClient() {
 
     const wasmId = getWasmIdentity() || new wasm.WasmIdentity();
     const peerjsId = wasmId.generatePeerjsId();
-
     const transport = new MeshTransport(wasmId, identity.profileName, {
       onMessage: (msg) => {
         addMessage(msg);
@@ -132,8 +131,15 @@ export default function RoomClient() {
           return { remoteStreams: next };
         });
       },
-      onIncomingCall: (callerPeerId, callerUserId, callerName, mediaConn) => {
-        setIncomingCall({ callerPeerId, callerUserId, callerName, mediaConn });
+      onStreamRemoved: (peerId) => {
+        useChatStore.setState((s) => {
+          const next = new Map(s.remoteStreams);
+          next.delete(peerId);
+          return { remoteStreams: next };
+        });
+      },
+      onIncomingCall: (callerPeerId, callerUserId, callerName) => {
+        setIncomingCall({ callerPeerId, callerUserId, callerName });
       },
       onCallEnded: () => {
         setIncomingCall(null);
@@ -142,12 +148,14 @@ export default function RoomClient() {
 
     transportRef.current = transport;
 
-    transport.init(peerjsId).then(() => {
-      transport.joinRoom(roomId, secretKey);
+    void transport.init(peerjsId).then(() => transport.joinRoom(roomId, secretKey)).then(() => {
       if (joinedRoomSoundRef.current !== roomId) {
         joinedRoomSoundRef.current = roomId;
         playInteractionSound('navigate');
       }
+    }).catch((error: unknown) => {
+      console.error('Failed to initialize realtime transport:', error);
+      toast.error(error instanceof Error ? error.message : 'Could not connect to realtime service.');
     });
 
     return () => {
@@ -202,8 +210,8 @@ export default function RoomClient() {
   };
 
   const hangupCall = () => {
-    localStream?.getTracks().forEach((t) => t.stop());
     transportRef.current?.broadcastCallState(false);
+    localStream?.getTracks().forEach((t) => t.stop());
     useChatStore.setState({
       callActive: false,
       localStream: null,

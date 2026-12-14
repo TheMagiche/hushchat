@@ -153,7 +153,7 @@ export default function SettingsPage() {
             <h2 className="font-semibold text-sm">Sound alerts</h2>
           </div>
           <p className="text-xs text-muted-foreground leading-relaxed">
-            Play subtle sounds when sending or receiving messages, joining rooms, when peers join, and when contacts are added. Sounds are enabled by default and this preference is saved on this device.
+            Play subtle sounds for buttons, links, and other controls, as well as messages, room joins, peer activity, and new contacts. Sounds are enabled by default and this preference is saved on this device.
           </p>
           <label className="flex items-center gap-3 cursor-pointer">
             <input
@@ -339,8 +339,9 @@ export default function SettingsPage() {
             <h2 className="font-semibold text-sm">Signaling Broker</h2>
           </div>
           <div className="text-xs text-muted-foreground font-mono space-y-1 bg-background/50 p-3 rounded-xl border border-border">
-            <p>PeerServer: 0.peerjs.com:443 (Public Cloud Broker)</p>
-            <p>STUN Servers: stun.l.google.com:19302, stun.twilio.com:3478</p>
+            <p>Room presence/bootstrap: Metered Realtime</p>
+            <p>Encrypted messages, files, and calls: PeerJS WebRTC</p>
+            <p>PeerJS signaling: {process.env.NEXT_PUBLIC_PEER_HOST || '0.peerjs.com'}</p>
             <p>Encryption: End-to-End ChaCha20-Poly1305 + Ed25519</p>
           </div>
         </div>

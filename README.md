@@ -1,13 +1,13 @@
-# HushChat — Serverless Encrypted P2P Communication App
+# HushChat — Encrypted Realtime Communication App
 
-HushChat is a browser-first, zero-backend, peer-to-peer communication app built with **Rust / WebAssembly**, **PeerJS**, **WebRTC DataChannels & MediaTracks**, **IndexedDB**, and **Next.js** (with native packaging via **Tauri v2**).
+HushChat is a browser-first encrypted communication app built with **Rust / WebAssembly**, **@metered-ca/realtime**, **PeerJS**, **WebRTC**, **IndexedDB**, and **Next.js** (with native packaging via **Tauri v2**).
 
 ---
 
 ## 🚀 Key Features
 
-- **Zero Application Server:** All text, files, and audio/video calls travel directly between peers over WebRTC DataChannels and DTLS-SRTP media tracks.
-- **Rendezvous-Anchor Mesh Rooms:** Shareable-link rooms (public or private with URL fragment keys `#k=secret`). Ephemeral by default with full mesh topology and dynamic anchor failover.
+- **Peer-to-Peer Data & Media:** Encrypted messages, files, and audio/video calls use PeerJS WebRTC data and media connections.
+- **Channel-based Rooms:** Metered Realtime handles room presence and exchanges small PeerJS connection introductions; it does not carry chat, file, or media payloads.
 - **Persistent Key-based Contacts & DMs:** Long-term Ed25519 signing keys and X25519 Diffie-Hellman encryption keys with safety number verification and offline outbox queuing in IndexedDB.
 - **High-Performance Rust Core:** Cryptography, Triple-DH forward-secret session handshakes, Lamport clocks, message framing, and file chunk encryption handled in a high-security Rust core compiled to WebAssembly.
 - **E2E Encrypted Audio/Video Calls:** Peer-to-peer video, audio, and screen sharing in both rooms and DMs with mute indicators and spotlight layouts.
@@ -27,17 +27,19 @@ flowchart TD
         WASM --> Crypto["Ed25519 / X25519 / ChaCha20-Poly1305"]
     end
 
-    subgraph SignalingBroker ["Signaling Broker"]
-        Broker["PeerJS Cloud / Self-hosted Broker"]
+    subgraph SignalingBroker ["Bootstrap & Signaling"]
+        Broker["Metered Realtime presence"]
+        PeerBroker["PeerJS signaling"]
     end
 
     subgraph WebRTCMesh ["Direct WebRTC Mesh"]
-        PeerA["Peer A"] <-->|"Encrypted DataChannels & Media"| PeerB["Peer B"]
-        PeerA <-->|"Encrypted DataChannels & Media"| PeerC["Peer C"]
-        PeerB <-->|"Encrypted DataChannels & Media"| PeerC["Peer C"]
+        PeerA["Peer A"] <-->|"Encrypted data + WebRTC media"| PeerB["Peer B"]
+        PeerA <-->|"Encrypted data + WebRTC media"| PeerC["Peer C"]
+        PeerB <-->|"Encrypted data + WebRTC media"| PeerC["Peer C"]
     end
 
-    Core -.->|"Signaling Only"| Broker
+    Core <-->|"Room presence + PeerJS ID bootstrap"| Broker
+    Core -.->|"WebRTC signaling only"| PeerBroker
     Core === WebRTCMesh
 ```
 
@@ -45,10 +47,10 @@ flowchart TD
 
 ## 🔒 Honest Constraints & Threat Model
 
-1. **Signaling & Broker Visibility:** The broker (PeerServer) coordinates initial WebRTC SDP handshakes. It sees PeerJS IDs and metadata, but never decrypted contents.
-2. **STUN & TURN:** Direct P2P WebRTC succeeds in ~85-90% of networks; NAT/firewalls requiring relay will utilize TURN servers.
+1. **Signaling & Broker Visibility:** Metered Realtime carries room presence and PeerJS ID introductions only. PeerJS signaling brokers connection setup; encrypted messages/files and calls travel over WebRTC between peers. Signaling services can observe connection metadata but not decrypted chat content.
+2. **STUN & TURN:** PeerJS WebRTC can connect directly or use configured TURN relays when required by the network. Relayed traffic may incur costs depending on the TURN provider.
 3. **Simultaneous Online Requirement:** In ephemeral rooms, messages exist only while peers are present. DMs queue in an IndexedDB outbox when contacts are offline.
-4. **IP Exposure & Privacy:** Direct WebRTC reveals peer IP addresses. A **"Hide my IP (relay only)"** toggle is provided in Settings to enforce TURN relay.
+4. **IP Exposure & Privacy:** Direct WebRTC may reveal peer IP addresses; media relayed through TURN does not expose the direct peer connection.
 
 ---
 
@@ -73,6 +75,16 @@ cd web
 npm install
 npm run dev
 ```
+
+Create `web/.env.local` with a Metered **publishable** Realtime key before starting the app:
+
+```env
+NEXT_PUBLIC_METERED_API_KEY=pk_live_...
+```
+
+Enable `Send`, `Subscribe`, and `Presence` permissions for the key in the Metered dashboard. The key is used only for room presence and small PeerJS ID bootstrap messages; do not put a Metered secret key in the frontend.
+
+PeerJS uses its public PeerServer by default. To use a self-hosted PeerServer, optionally set `NEXT_PUBLIC_PEER_HOST`, `NEXT_PUBLIC_PEER_PORT`, `NEXT_PUBLIC_PEER_PATH`, and `NEXT_PUBLIC_PEER_SECURE`.
 
 ### 3. Build Static Export (and Tauri assets)
 ```bash

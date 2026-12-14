@@ -46,12 +46,13 @@ function EmbedContent() {
 
     transportRef.current = transport;
 
-    transport.init(peerjsId).then(() => {
-      transport.joinRoom(room);
+    void transport.init(peerjsId).then(() => transport.joinRoom(room)).then(() => {
       if (joinedRoomSoundRef.current !== room) {
         joinedRoomSoundRef.current = room;
         playInteractionSound('navigate');
       }
+    }).catch((error: unknown) => {
+      console.error('Failed to initialize realtime transport:', error);
     });
 
     return () => {

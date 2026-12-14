@@ -3,3 +3,4 @@
 /web/.next
 /web/out
 /uploads
+/.env
