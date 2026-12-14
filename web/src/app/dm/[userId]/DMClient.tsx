@@ -20,6 +20,7 @@ import {
   PhoneIncoming,
   Trash2,
 } from 'lucide-react';
+import { toast } from 'sonner';
 
 export default function DMClient() {
   const params = useParams();
@@ -112,7 +113,11 @@ export default function DMClient() {
         addMessage(msg);
       },
       onPeerJoin: (peer) => {
+        const isNewPeer = !useChatStore.getState().peers.has(peer.userId);
         addPeer(peer);
+        if (isNewPeer) {
+          toast.success(`${peer.name || 'Peer'} connected`);
+        }
         if (peer.ed25519Pub) {
           try {
             const sn = wasmId.safetyNumberWith(peer.ed25519Pub);

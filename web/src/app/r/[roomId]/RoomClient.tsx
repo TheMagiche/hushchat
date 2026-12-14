@@ -26,6 +26,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
+import { toast } from 'sonner';
 
 export default function RoomClient() {
   const params = useParams();
@@ -110,7 +111,11 @@ export default function RoomClient() {
         addMessage(msg);
       },
       onPeerJoin: (peer) => {
+        const isNewPeer = !useChatStore.getState().peers.has(peer.userId);
         addPeer(peer);
+        if (isNewPeer) {
+          toast.success(`${peer.name || 'A peer'} joined #${roomId}`);
+        }
       },
       onPeerLeave: (uid) => {
         removePeer(uid);
