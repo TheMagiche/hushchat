@@ -270,6 +270,7 @@ export const Composer: React.FC<ComposerProps> = ({
           type="button"
           onClick={handleSend}
           disabled={(!text.trim() && !attachedFile) || disabled}
+          data-sound-suppress
           className="p-2 bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50 disabled:pointer-events-none rounded-lg transition-colors"
         >
           <Send className="w-4 h-4" />

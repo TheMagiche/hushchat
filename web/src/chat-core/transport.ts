@@ -1,3 +1,5 @@
+import { MeteredPeer, type RemotePeer } from '@metered-ca/realtime';
+import type Peer from 'peerjs';
 import type { DataConnection, MediaConnection } from 'peerjs';
 import { WasmSession, WasmIdentity } from '../wasm/pkg/peerchat_wasm';
 import { useChatStore, PeerItem } from '../state/store';
@@ -9,7 +11,8 @@ export interface TransportEvents {
   onPeerLeave?: (userId: string) => void;
   onTyping?: (userId: string, isTyping: boolean) => void;
   onStream?: (peerId: string, stream: MediaStream) => void;
-  onIncomingCall?: (callerPeerId: string, callerUserId?: string, callerName?: string, mediaConn?: any) => void;
+  onStreamRemoved?: (peerId: string, stream: MediaStream) => void;
+  onIncomingCall?: (callerPeerId: string, callerUserId?: string, callerName?: string) => void;
   onCallEnded?: () => void;
 }
 
@@ -18,25 +21,6 @@ interface ConnectionEntry {
   session?: WasmSession;
   userId?: string;
   name?: string;
-}
-
-interface AnchorMember {
-  peerId: string;
-  userId: string;
-  name: string;
-}
-
-async function getPeerConstructor(): Promise<any> {
-  if (typeof window === 'undefined') {
-    return null;
-  }
-  const mod: any = await import('peerjs');
-  if (typeof mod === 'function') return mod;
-  if (typeof mod.default === 'function') return mod.default;
-  if (typeof mod.Peer === 'function') return mod.Peer;
-  if (typeof mod.default?.default === 'function') return mod.default.default;
-  if (typeof mod.default?.Peer === 'function') return mod.default.Peer;
-  return mod.default || mod;
 }
 
 function toUint8Array(val: any): Uint8Array {
@@ -66,20 +50,18 @@ function hashChannelId(id: string): string {
 }
 
 export class MeshTransport {
-  private peer: any = null;
-  private anchorPeer: any = null;
-  private anchorConn: DataConnection | null = null;
-  private anchorMembers: Map<string, AnchorMember> = new Map();
-  private anchorConns: Set<DataConnection> = new Set();
+  private peer: Peer | null = null;
+  private metered: MeteredPeer | null = null;
   private connections: Map<string, ConnectionEntry> = new Map();
   private calls: Map<string, MediaConnection> = new Map();
-  private pendingIncomingCalls: Map<string, any> = new Map();
+  private pendingIncomingCalls: Map<string, MediaConnection> = new Map();
+  private pendingAcceptStreams: Map<string, MediaStream> = new Map();
+  private remoteStreams: Map<string, MediaStream> = new Map();
+  private pendingCallInvites: Set<string> = new Set();
   private chunkedIncoming: Map<string, { chunks: Uint8Array[]; received: number; total: number }> = new Map();
-  private connectFallbacks: Map<string, NodeJS.Timeout> = new Map();
-  private currentRoomId: string | null = null;
   private roomKeyBytes: Uint8Array | null = null;
   private lamportClock = 0;
-  private isAnchor = false;
+  private localCallStream: MediaStream | null = null;
   private isDestroyed = false;
 
   constructor(
@@ -88,41 +70,61 @@ export class MeshTransport {
     private events: TransportEvents
   ) {}
 
-  public async init(peerjsId: string): Promise<string> {
-    if (typeof window === 'undefined') return '';
-    const PeerClass = await getPeerConstructor();
-    if (!PeerClass) return '';
+  public async init(peerjsId: string): Promise<void> {
+    if (typeof window === 'undefined') return;
+    const apiKey = process.env.NEXT_PUBLIC_METERED_API_KEY?.trim();
+    if (!apiKey) throw new Error('Set NEXT_PUBLIC_METERED_API_KEY to connect to Metered Realtime.');
 
-    return new Promise((resolve) => {
-      const p: any = new PeerClass(peerjsId, {
-        host: process.env.NEXT_PUBLIC_PEER_HOST || '0.peerjs.com',
-        port: Number(process.env.NEXT_PUBLIC_PEER_PORT) || 443,
-        path: process.env.NEXT_PUBLIC_PEER_PATH || '/',
-        secure: process.env.NEXT_PUBLIC_PEER_SECURE !== 'false',
-        config: {
-          iceServers: [
-            { urls: 'stun:stun.l.google.com:19302' },
-            { urls: 'stun:global.stun.twilio.com:3478' },
-          ],
-        },
+    const { default: PeerConstructor } = await import('peerjs');
+    if (this.isDestroyed) return;
+    const peer = new PeerConstructor(peerjsId, {
+      host: process.env.NEXT_PUBLIC_PEER_HOST || '0.peerjs.com',
+      port: Number(process.env.NEXT_PUBLIC_PEER_PORT) || 443,
+      path: process.env.NEXT_PUBLIC_PEER_PATH || '/',
+      secure: process.env.NEXT_PUBLIC_PEER_SECURE !== 'false',
+      config: {
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:global.stun.twilio.com:3478' },
+        ],
+      },
+    });
+    this.peer = peer;
+
+    await new Promise<void>((resolve, reject) => {
+      let isOpen = false;
+      let isSettled = false;
+      peer.on('open', () => {
+        if (isSettled) return;
+        isOpen = true;
+        isSettled = true;
+        resolve();
       });
-
-      p.on('open', (id: string) => {
-        this.peer = p;
-        this.setupIncomingHandlers();
-        resolve(id);
+      peer.on('error', (error) => {
+        console.error('PeerJS connection error:', error);
+        if (!isOpen && !this.isDestroyed && !isSettled) {
+          isSettled = true;
+          reject(error);
+        }
       });
-
-      p.on('error', (err: any) => {
-        console.warn('PeerJS main instance error:', err);
+      peer.on('close', () => {
+        if (!isOpen && !this.isDestroyed && !isSettled) {
+          isSettled = true;
+          reject(new Error('PeerJS closed before connecting.'));
+        }
       });
     });
+
+    if (this.isDestroyed) {
+      peer.destroy();
+      return;
+    }
+    this.metered = new MeteredPeer({ apiKey });
+    this.setupIncomingHandlers();
   }
 
   public async joinRoom(roomId: string, secret?: string) {
     if (this.isDestroyed) return;
-    this.currentRoomId = roomId;
-
     if (secret) {
       const wasm = useChatStore.getState().wasm;
       if (wasm) {
@@ -134,304 +136,141 @@ export class MeshTransport {
       }
     }
 
-    let anchorId: string;
+    let channelId: string;
     if (roomId.startsWith('dm-')) {
-      anchorId = `pcr-dm-${hashChannelId(roomId)}`;
+      channelId = `pcr-dm-${hashChannelId(roomId)}`;
     } else {
       const sanitized = roomId.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 24);
-      anchorId = `pcr-${sanitized}`;
+      channelId = `pcr-${sanitized}`;
     }
-    this.tryClaimAnchor(anchorId);
-  }
-
-  private async tryClaimAnchor(anchorId: string) {
-    if (this.isDestroyed || !this.peer || typeof window === 'undefined') return;
-
-    const PeerClass = await getPeerConstructor();
-    if (!PeerClass) return;
-
-    const anchor: any = new PeerClass(anchorId, {
-      host: process.env.NEXT_PUBLIC_PEER_HOST || '0.peerjs.com',
-      port: Number(process.env.NEXT_PUBLIC_PEER_PORT) || 443,
-      path: process.env.NEXT_PUBLIC_PEER_PATH || '/',
-      secure: process.env.NEXT_PUBLIC_PEER_SECURE !== 'false',
-    });
-
-    anchor.on('open', () => {
-      if (this.isDestroyed) {
-        anchor.destroy();
-        return;
-      }
-      this.isAnchor = true;
-      this.anchorPeer = anchor;
-      if (this.peer) {
-        this.anchorMembers.set(this.peer.id, {
-          peerId: this.peer.id,
-          userId: this.wasmIdentity.userId(),
-          name: this.profileName,
-        });
-      }
-      this.setupAnchorHandlers(anchor);
-    });
-
-    anchor.on('error', (_err: any) => {
-      // Anchor ID taken -> another peer is anchor; connect as regular room member
-      if (this.isDestroyed) return;
-      this.isAnchor = false;
-      this.connectToAnchor(anchorId);
-    });
-  }
-
-  private setupAnchorHandlers(anchor: any) {
-    anchor.on('connection', (conn: DataConnection) => {
-      this.anchorConns.add(conn);
-
-      conn.on('data', (raw: any) => {
-        if (raw?.type === 'RoomJoin') {
-          const { peerId, userId, name } = raw;
-          if (!peerId) return;
-
-          // 1. Send all currently known members to the newcomer
-          const membersList = Array.from(this.anchorMembers.values());
-          conn.send({
-            type: 'RoomMembers',
-            members: membersList,
-          });
-
-          // 2. Broadcast the newcomer to all existing members via their anchor connections
-          const newMember: AnchorMember = {
-            peerId,
-            userId: userId || `Peer-${peerId.slice(-4)}`,
-            name: name || `Peer-${peerId.slice(-4)}`,
-          };
-
-          for (const c of this.anchorConns) {
-            if (c !== conn && c.open) {
-              c.send({
-                type: 'RoomMemberJoined',
-                member: newMember,
-              });
-            }
-          }
-
-          // 3. Register newcomer in anchor directory
-          this.anchorMembers.set(peerId, newMember);
-
-          // 4. Connect to newcomer with deterministic tie-breaker
-          if (this.peer && peerId !== this.peer.id) {
-            this.connectToPeer(peerId, name);
-          }
-        }
-      });
-
-      conn.on('close', () => {
-        this.anchorConns.delete(conn);
-        const leftPeerId = conn.peer;
-        if (leftPeerId && this.anchorMembers.has(leftPeerId)) {
-          this.anchorMembers.delete(leftPeerId);
-          for (const c of this.anchorConns) {
-            if (c.open) {
-              c.send({
-                type: 'RoomMemberLeft',
-                peerId: leftPeerId,
-              });
-            }
-          }
-        }
-      });
-    });
-  }
-
-  private connectToAnchor(anchorId: string) {
-    if (!this.peer || this.isDestroyed) return;
-
-    const anchorConn = this.peer.connect(anchorId, { reliable: true });
-    this.anchorConn = anchorConn;
-
-    anchorConn.on('open', () => {
-      anchorConn.send({
-        type: 'RoomJoin',
-        peerId: this.peer?.id,
-        userId: this.wasmIdentity.userId(),
-        name: this.profileName,
-      });
-    });
-
-    anchorConn.on('data', (data: any) => {
-      if (data?.type === 'RoomMembers' && Array.isArray(data.members)) {
-        for (const member of data.members) {
-          if (member.peerId && member.peerId !== this.peer?.id) {
-            this.connectToPeer(member.peerId, member.name);
-          }
-        }
-      } else if (data?.type === 'RoomMemberJoined' && data.member) {
-        if (data.member.peerId && data.member.peerId !== this.peer?.id) {
-          this.connectToPeer(data.member.peerId, data.member.name);
-        }
-      } else if (data?.type === 'RoomMemberLeft' && data.peerId) {
-        // Disconnect will also be caught by direct DataChannel close
-      }
-    });
-
-    anchorConn.on('close', () => {
-      this.anchorConn = null;
-      if (!this.isDestroyed && this.currentRoomId) {
-        setTimeout(() => {
-          if (!this.isDestroyed && this.currentRoomId) {
-            this.tryClaimAnchor(anchorId);
-          }
-        }, 1200);
-      }
-    });
-  }
-
-  public connectToPeer(targetPeerId: string, expectedName?: string) {
-    if (!this.peer || this.isDestroyed) return;
-    if (targetPeerId === this.peer.id) return;
-    if (this.connections.has(targetPeerId)) return;
-
-    // Tie-breaker: peer with lexicographically higher peer ID initiates outbound DataConnection
-    const shouldInitiate = this.peer.id > targetPeerId;
-    if (!shouldInitiate) {
-      // Remote peer will initiate connection; set fallback timer in case remote doesn't initiate
-      if (!this.connectFallbacks.has(targetPeerId)) {
-        const timer = setTimeout(() => {
-          this.connectFallbacks.delete(targetPeerId);
-          if (!this.isDestroyed && this.peer && !this.connections.has(targetPeerId)) {
-            this.forceInitiatePeerConnection(targetPeerId, expectedName);
-          }
-        }, 3000);
-        this.connectFallbacks.set(targetPeerId, timer);
-      }
-      return;
-    }
-
-    this.forceInitiatePeerConnection(targetPeerId, expectedName);
-  }
-
-  private forceInitiatePeerConnection(targetPeerId: string, expectedName?: string) {
-    if (!this.peer || this.isDestroyed) return;
-    if (this.connections.has(targetPeerId)) return;
-
-    const timer = this.connectFallbacks.get(targetPeerId);
-    if (timer) {
-      clearTimeout(timer);
-      this.connectFallbacks.delete(targetPeerId);
-    }
-
-    const conn = this.peer.connect(targetPeerId, { reliable: true });
-    this.connections.set(targetPeerId, { conn, name: expectedName });
-
-    conn.on('open', () => {
-      const wasm = useChatStore.getState().wasm;
-      if (wasm) {
-        try {
-          const initRes = wasm.WasmSession.initiateHandshake(
-            this.wasmIdentity,
-            this.roomKeyBytes || undefined
-          ) as { hello: unknown; statePtr: number };
-
-          conn.send({
-            type: 'Hello',
-            hello: initRes.hello,
-            statePtr: initRes.statePtr,
-            profile: { name: this.profileName },
-          });
-        } catch (err) {
-          console.warn('Failed to initiate handshake with peer:', err);
-        }
-      }
-    });
-
-    conn.on('data', (data: any) => {
-      this.handleIncomingData(targetPeerId, data, conn);
-    });
-
-    conn.on('close', () => {
-      this.handlePeerDisconnect(targetPeerId);
-    });
-
-    conn.on('error', (err: any) => {
-      console.warn('Connection error with peer', targetPeerId, err);
-      this.handlePeerDisconnect(targetPeerId);
-    });
+    if (!this.metered) throw new Error('Realtime transport has not been initialized.');
+    await this.metered.join(channelId);
   }
 
   private setupIncomingHandlers() {
-    if (!this.peer) return;
+    if (!this.peer || !this.metered) return;
+    this.peer.on('connection', (connection) => this.handleIncomingConnection(connection));
+    this.peer.on('call', (call) => this.handleIncomingCall(call));
 
-    this.peer.on('connection', (incomingConn: any) => {
-      const remotePeerId = incomingConn.peer;
-      const existing = this.connections.get(remotePeerId);
-
-      // Handle connection glare: if an open session already exists on our connection
-      if (existing?.session && existing.conn?.open) {
-        if (this.peer && this.peer.id > remotePeerId) {
-          // Authoritative outbound connection wins
-          try {
-            incomingConn.close();
-          } catch (e) {}
-          return;
-        } else {
-          // Authoritative inbound connection wins
-          try {
-            existing.conn.close();
-          } catch (e) {}
-        }
-      }
-
-      this.connections.set(remotePeerId, { conn: incomingConn });
-
-      incomingConn.on('data', (data: any) => {
-        this.handleIncomingData(remotePeerId, data, incomingConn);
-      });
-
-      incomingConn.on('close', () => {
-        this.handlePeerDisconnect(remotePeerId);
-      });
-
-      incomingConn.on('error', (err: any) => {
-        console.warn('Incoming peer connection error:', err);
-        this.handlePeerDisconnect(remotePeerId);
-      });
+    this.metered.on('peer-joined', ({ peer: remote }) => this.handlePeerJoin(remote));
+    this.metered.on('data', ({ data }) => {
+      if (typeof data !== 'object' || data === null) return;
+      const intro = data as { type?: string; peerjsId?: string; name?: string };
+      if (intro.type !== 'PeerJsIntro' || typeof intro.peerjsId !== 'string') return;
+      this.connectToPeer(intro.peerjsId, intro.name);
     });
-
-    this.peer.on('call', (mediaConn: any) => {
-      const localStream = useChatStore.getState().localStream;
-      const connObj = this.connections.get(mediaConn.peer);
-      const callerName = connObj?.name || `Peer-${mediaConn.peer.slice(-4)}`;
-      const callerUserId = connObj?.userId;
-
-      this.pendingIncomingCalls.set(mediaConn.peer, mediaConn);
-
-      if (localStream && useChatStore.getState().callActive) {
-        mediaConn.answer(localStream);
-        this.calls.set(mediaConn.peer, mediaConn);
-
-        mediaConn.on('stream', (remoteStream: MediaStream) => {
-          this.events.onStream?.(mediaConn.peer, remoteStream);
-        });
-
-        mediaConn.on('close', () => {
-          this.calls.delete(mediaConn.peer);
-        });
-      } else {
-        // Occupant is not yet in call -> notify with incoming call banner
-        this.events.onIncomingCall?.(mediaConn.peer, callerUserId, callerName, mediaConn);
-
-        mediaConn.on('stream', (remoteStream: MediaStream) => {
-          this.events.onStream?.(mediaConn.peer, remoteStream);
-        });
-
-        mediaConn.on('close', () => {
-          this.pendingIncomingCalls.delete(mediaConn.peer);
-          this.calls.delete(mediaConn.peer);
-        });
-      }
+    this.metered.on('error', ({ err }) => {
+      console.error('Metered Realtime bootstrap error:', err);
     });
   }
 
-  private handleIncomingData(senderPeerId: string, rawData: unknown, conn: DataConnection) {
+  private handlePeerJoin(remote: RemotePeer) {
+    if (this.isDestroyed || !this.peer?.id || !this.metered) return;
+    void this.metered.sendTo(remote.id, {
+      type: 'PeerJsIntro',
+      peerjsId: this.peer.id,
+      name: this.profileName,
+    }).catch((error: unknown) => {
+      console.warn('Failed to exchange PeerJS bootstrap details:', error);
+    });
+  }
+
+  private connectToPeer(peerId: string, expectedName?: string) {
+    if (!this.peer || this.isDestroyed || !peerId || peerId === this.peer.id) return;
+    if (this.connections.has(peerId) || this.peer.id < peerId) return;
+    const connection = this.peer.connect(peerId, {
+      reliable: true,
+      serialization: 'binary',
+      metadata: { name: expectedName },
+    });
+    this.registerConnection(connection, true, expectedName);
+  }
+
+  private handleIncomingConnection(connection: DataConnection) {
+    const remotePeerId = connection.peer;
+    const existing = this.connections.get(remotePeerId);
+    if (existing?.conn.open) {
+      connection.close();
+      return;
+    }
+    if (this.peer?.id && this.peer.id > remotePeerId) {
+      connection.close();
+      return;
+    }
+    existing?.conn.close();
+    this.registerConnection(connection, false, connection.metadata?.name);
+  }
+
+  private registerConnection(connection: DataConnection, isInitiator: boolean, expectedName?: string) {
+    const peerId = connection.peer;
+    this.connections.set(peerId, {
+      conn: connection,
+      name: expectedName,
+    });
+
+    connection.on('open', () => {
+      if (isInitiator) this.initiateHandshake(peerId);
+    });
+    connection.on('data', (data) => this.handleIncomingData(peerId, data));
+    connection.on('close', () => this.handlePeerDisconnect(peerId, connection));
+    connection.on('error', (error) => {
+      console.warn('PeerJS data connection error:', error);
+      this.handlePeerDisconnect(peerId, connection);
+    });
+  }
+
+  private initiateHandshake(peerId: string) {
+    const wasm = useChatStore.getState().wasm;
+    const connection = this.connections.get(peerId)?.conn;
+    if (!wasm || !connection?.open || this.connections.get(peerId)?.session) return;
+    try {
+      const initRes = wasm.WasmSession.initiateHandshake(
+        this.wasmIdentity,
+        this.roomKeyBytes || undefined
+      ) as { hello: unknown; statePtr: number };
+
+      this.sendPeerData(peerId, {
+        type: 'Hello',
+        hello: initRes.hello,
+        statePtr: initRes.statePtr,
+        profile: { name: this.profileName },
+      });
+    } catch (err) {
+      console.warn('Failed to initiate handshake with peer:', err);
+    }
+  }
+
+  private handleIncomingCall(call: MediaConnection) {
+    const peerId = call.peer;
+    this.calls.set(peerId, call);
+    call.on('stream', (stream) => {
+      this.remoteStreams.set(peerId, stream);
+      this.events.onStream?.(peerId, stream);
+    });
+    call.on('close', () => {
+      this.calls.delete(peerId);
+      this.pendingIncomingCalls.delete(peerId);
+      this.pendingAcceptStreams.delete(peerId);
+      const stream = this.remoteStreams.get(peerId);
+      if (stream) {
+        this.remoteStreams.delete(peerId);
+        this.events.onStreamRemoved?.(peerId, stream);
+      }
+    });
+
+    const localStream = useChatStore.getState().localStream;
+    const acceptStream = this.pendingAcceptStreams.get(peerId) ||
+      (useChatStore.getState().callActive ? localStream : null);
+    if (acceptStream) {
+      call.answer(acceptStream);
+      this.pendingAcceptStreams.delete(peerId);
+    } else {
+      this.pendingIncomingCalls.set(peerId, call);
+    }
+  }
+
+  private handleIncomingData(senderPeerId: string, rawData: unknown) {
+    if (typeof rawData !== 'object' || rawData === null) return;
     const data = rawData as {
       type?: string;
       hello?: unknown;
@@ -453,16 +292,42 @@ export class MeshTransport {
 
     if (data.type === 'CallOffer') {
       const connObj = this.connections.get(senderPeerId);
-      const callerName = data.callerName || connObj?.name || `Peer-${senderPeerId.slice(-4)}`;
-      const callerUserId = data.callerUserId || connObj?.userId;
-      const mediaConn = this.pendingIncomingCalls.get(senderPeerId);
-      if (!useChatStore.getState().callActive) {
-        this.events.onIncomingCall?.(senderPeerId, callerUserId, callerName, mediaConn);
+      if (!connObj?.session) return;
+      const callerName = connObj.name || data.callerName || `Peer-${senderPeerId.slice(-4)}`;
+      const callerUserId = connObj.userId || data.callerUserId;
+      this.pendingCallInvites.add(senderPeerId);
+      if (useChatStore.getState().callActive && this.localCallStream) {
+        const incomingCall = this.pendingIncomingCalls.get(senderPeerId);
+        if (incomingCall) {
+          incomingCall.answer(this.localCallStream);
+          this.pendingIncomingCalls.delete(senderPeerId);
+        } else {
+          this.pendingAcceptStreams.set(senderPeerId, this.localCallStream);
+        }
+        this.pendingCallInvites.delete(senderPeerId);
+        this.sendPeerData(senderPeerId, {
+          type: 'CallAccept',
+          callerUserId: this.wasmIdentity.userId(),
+          callerName: this.profileName,
+        });
+      } else if (!useChatStore.getState().callActive) {
+        this.events.onIncomingCall?.(senderPeerId, callerUserId, callerName);
       }
       return;
     }
 
+    if (data.type === 'CallAccept') {
+      this.pendingCallInvites.delete(senderPeerId);
+      return;
+    }
+
     if (data.type === 'CallEnd') {
+      if (!this.connections.get(senderPeerId)?.session) return;
+      this.pendingCallInvites.delete(senderPeerId);
+      this.calls.get(senderPeerId)?.close();
+      this.calls.delete(senderPeerId);
+      this.pendingIncomingCalls.delete(senderPeerId);
+      this.removeRemoteStream(senderPeerId);
       this.events.onCallEnded?.();
       return;
     }
@@ -470,6 +335,8 @@ export class MeshTransport {
     if (data.type === 'Hello' && data.hello) {
       if (data.statePtr !== undefined) {
         try {
+          const existing = this.connections.get(senderPeerId);
+          if (!existing) return;
           const resp = wasm.WasmSession.respondHandshake(
             this.wasmIdentity,
             data.hello,
@@ -482,13 +349,13 @@ export class MeshTransport {
           const remoteEdPub = new Uint8Array(session.remoteEdPub());
 
           this.connections.set(senderPeerId, {
-            conn,
+            ...existing,
             session,
             userId: remoteUserId,
             name: remoteName,
           });
 
-          conn.send({
+          this.sendPeerData(senderPeerId, {
             type: 'HelloReply',
             hello: resp.hello,
             origStatePtr: data.statePtr,
@@ -513,7 +380,8 @@ export class MeshTransport {
     }
 
     if (data.type === 'HelloReply' && data.hello && data.origStatePtr !== undefined) {
-      const connObj = this.connections.get(senderPeerId) || { conn };
+      const connObj = this.connections.get(senderPeerId);
+      if (!connObj) return;
 
       try {
         const session = wasm.WasmSession.completeHandshake(
@@ -528,7 +396,7 @@ export class MeshTransport {
         const remoteEdPub = new Uint8Array(session.remoteEdPub());
 
         this.connections.set(senderPeerId, {
-          conn,
+          ...connObj,
           session,
           userId: remoteUserId,
           name: remoteName,
@@ -662,15 +530,15 @@ export class MeshTransport {
       if (connObj.session && connObj.conn?.open) {
         try {
           const sealed: Uint8Array = connObj.session.sealFrame(frame);
-          const CHUNK_SIZE = 16384; // 16 KB chunks for reliable WebRTC data transfer
+          const CHUNK_SIZE = 16384; // Conservative WebRTC data-channel payload size.
           if (sealed.length <= CHUNK_SIZE) {
-            connObj.conn.send({ type: 'Sealed', ciphertext: sealed });
+            await connObj.conn.send({ type: 'Sealed', ciphertext: sealed });
           } else {
             const transferId = `tf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
             const totalChunks = Math.ceil(sealed.length / CHUNK_SIZE);
             for (let i = 0; i < totalChunks; i++) {
               const chunkData = sealed.subarray(i * CHUNK_SIZE, Math.min((i + 1) * CHUNK_SIZE, sealed.length));
-              connObj.conn.send({
+              await connObj.conn.send({
                 type: 'SealedChunk',
                 transferId,
                 index: i,
@@ -695,10 +563,27 @@ export class MeshTransport {
   }
 
   public broadcastCallState(active: boolean) {
+    if (active) {
+      this.broadcastCallMessage('CallOffer');
+      return;
+    }
+    this.broadcastCallMessage('CallEnd');
+    this.calls.forEach((call) => call.close());
+    this.calls.clear();
+    this.pendingIncomingCalls.forEach((call) => call.close());
+    this.pendingIncomingCalls.clear();
+    this.pendingAcceptStreams.clear();
+    this.localCallStream = null;
+  }
+
+  private broadcastCallMessage(
+    type: 'CallOffer' | 'CallAccept' | 'CallEnd',
+    targetPeerIds?: Set<string>
+  ) {
     for (const [_, connObj] of this.connections) {
-      if (connObj.conn?.open) {
-        connObj.conn.send({
-          type: active ? 'CallOffer' : 'CallEnd',
+      if (connObj.session && connObj.conn.open && (!targetPeerIds || targetPeerIds.has(connObj.conn.peer))) {
+        this.sendPeerData(connObj.conn.peer, {
+          type,
           callerUserId: this.wasmIdentity.userId(),
           callerName: this.profileName,
           callerPeerId: this.peer?.id,
@@ -709,35 +594,83 @@ export class MeshTransport {
 
   public callAllPeers(stream: MediaStream) {
     if (!this.peer || this.isDestroyed) return;
-    for (const [peerId, connObj] of this.connections) {
-      this.callPeer(peerId, stream);
-    }
-    for (const [peerId, mediaConn] of this.pendingIncomingCalls) {
-      try {
-        mediaConn.answer(stream);
-        this.calls.set(peerId, mediaConn);
-      } catch (e) {
-        // ignore
+    this.localCallStream = stream;
+    if (this.pendingCallInvites.size > 0) {
+      for (const peerId of this.pendingCallInvites) {
+        const incomingCall = this.pendingIncomingCalls.get(peerId);
+        if (incomingCall) {
+          incomingCall.answer(stream);
+          this.pendingIncomingCalls.delete(peerId);
+        } else {
+          this.pendingAcceptStreams.set(peerId, stream);
+        }
       }
+      this.broadcastCallMessage('CallAccept', this.pendingCallInvites);
+      this.pendingCallInvites.clear();
+    } else {
+      for (const [peerId, connObj] of this.connections) {
+        if (connObj.session && connObj.conn.open) this.callPeer(peerId, stream);
+      }
+      this.broadcastCallMessage('CallOffer');
     }
-    this.pendingIncomingCalls.clear();
-    this.broadcastCallState(true);
   }
 
-  private handlePeerDisconnect(peerId: string) {
+  private handlePeerDisconnect(peerId: string, connection?: DataConnection) {
     const connObj = this.connections.get(peerId);
+    if (connection && connObj?.conn !== connection) return;
     if (connObj) {
       if (connObj.userId) {
         this.events.onPeerLeave?.(connObj.userId);
       }
       this.connections.delete(peerId);
     }
-    const call = this.calls.get(peerId);
-    if (call) {
-      call.close();
-      this.calls.delete(peerId);
-    }
+    this.calls.get(peerId)?.close();
+    this.calls.delete(peerId);
     this.pendingIncomingCalls.delete(peerId);
+    this.pendingAcceptStreams.delete(peerId);
+    this.removeRemoteStream(peerId);
+  }
+
+  private sendPeerData(peerId: string, data: unknown) {
+    const connection = this.connections.get(peerId)?.conn;
+    if (!connection?.open || this.isDestroyed) return;
+    try {
+      const result = connection.send(data);
+      if (result instanceof Promise) {
+        void result.catch((error: unknown) => {
+          console.warn('Failed to send PeerJS data to peer:', peerId, error);
+        });
+      }
+    } catch (error) {
+      console.warn('Failed to send PeerJS data to peer:', peerId, error);
+    }
+  }
+
+  private callPeer(peerId: string, stream: MediaStream) {
+    if (!this.peer || this.isDestroyed || this.calls.has(peerId)) return;
+    const call = this.peer.call(peerId, stream);
+    if (!call) return;
+    this.calls.set(peerId, call);
+    call.on('stream', (remoteStream) => {
+      this.remoteStreams.set(peerId, remoteStream);
+      this.events.onStream?.(peerId, remoteStream);
+    });
+    call.on('close', () => {
+      this.calls.delete(peerId);
+      this.removeRemoteStream(peerId);
+    });
+    call.on('error', (error) => {
+      console.warn('PeerJS media call error:', error);
+      this.calls.delete(peerId);
+      this.removeRemoteStream(peerId);
+    });
+  }
+
+  private removeRemoteStream(peerId: string) {
+    const stream = this.remoteStreams.get(peerId);
+    if (!stream) return;
+    this.remoteStreams.delete(peerId);
+    this.events.onStreamRemoved?.(peerId, stream);
   }
 
   public async broadcastTextMessage(conversation: string, text: string) {
@@ -853,40 +786,24 @@ export class MeshTransport {
     this.sendSealedFrame({ Typing: isTyping });
   }
 
-  public callPeer(targetPeerId: string, stream: MediaStream) {
-    if (!this.peer || this.isDestroyed) return;
-    const call = this.peer.call(targetPeerId, stream);
-    this.calls.set(targetPeerId, call);
-
-    call.on('stream', (remoteStream: MediaStream) => {
-      this.events.onStream?.(targetPeerId, remoteStream);
-    });
-
-    call.on('close', () => {
-      this.calls.delete(targetPeerId);
-    });
-  }
-
   public close() {
     this.isDestroyed = true;
-    for (const [_, timer] of this.connectFallbacks) {
-      clearTimeout(timer);
-    }
-    this.connectFallbacks.clear();
-    this.connections.forEach((c) => c.conn.close());
-    this.connections.clear();
-    this.calls.forEach((c) => c.close());
+    this.calls.forEach((call) => call.close());
     this.calls.clear();
+    this.pendingIncomingCalls.forEach((call) => call.close());
     this.pendingIncomingCalls.clear();
+    this.pendingAcceptStreams.clear();
+    this.connections.forEach(({ conn }) => conn.close());
+    this.connections.clear();
+    this.remoteStreams.clear();
+    this.pendingCallInvites.clear();
     this.chunkedIncoming.clear();
-    this.anchorConn?.close();
-    this.anchorConn = null;
-    this.anchorConns.forEach((c) => c.close());
-    this.anchorConns.clear();
-    this.anchorMembers.clear();
+    this.localCallStream = null;
     this.peer?.destroy();
     this.peer = null;
-    this.anchorPeer?.destroy();
-    this.anchorPeer = null;
+    void this.metered?.close().catch((err: unknown) => {
+      console.error('Failed to close Metered Realtime bootstrap connection:', err);
+    });
+    this.metered = null;
   }
 }

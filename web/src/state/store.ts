@@ -17,14 +17,12 @@ export interface IncomingCallInfo {
   callerPeerId: string;
   callerUserId?: string;
   callerName?: string;
-  mediaConn?: any;
 }
 
 export interface ChatStoreState {
   wasm: WasmModule | null;
   wasmIdentity: WasmIdentity | null;
   identity: IdentityRecord | null;
-  peerjsId: string | null;
   currentRoom: string | null;
   currentDM: string | null;
   peers: Map<string, PeerItem>;
@@ -89,7 +87,6 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   wasm: null,
   wasmIdentity: null,
   identity: null,
-  peerjsId: null,
   currentRoom: null,
   currentDM: null,
   peers: new Map(),
