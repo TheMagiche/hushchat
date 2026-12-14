@@ -83,4 +83,5 @@ jobs:
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: false
+          projectPath: src-tauri
           args: ${{ matrix.args }}
