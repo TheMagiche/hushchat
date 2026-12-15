@@ -61,12 +61,7 @@ jobs:
           NEXT_PUBLIC_PEER_PATH: ${{ vars.NEXT_PUBLIC_PEER_PATH }}
           NEXT_PUBLIC_PEER_KEY: ${{ vars.NEXT_PUBLIC_PEER_KEY }}
           NEXT_PUBLIC_PEER_SECURE: ${{ vars.NEXT_PUBLIC_PEER_SECURE }}
-        run: |
-          if [ -z "$NEXT_PUBLIC_PEER_HOST" ]; then
-            echo "::error::Set the NEXT_PUBLIC_PEER_HOST Actions variable to your PeerServer host."
-            exit 1
-          fi
-          npm run build
+        run: npm run build
 
       - name: Add .nojekyll
         run: touch web/out/.nojekyll

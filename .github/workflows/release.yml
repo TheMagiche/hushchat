@@ -67,15 +67,6 @@ jobs:
       - name: Verify Tauri Web Build Dependencies
         run: npm --prefix web exec -- next --version
 
-      - name: Validate PeerServer configuration
-        env:
-          NEXT_PUBLIC_PEER_HOST: ${{ vars.NEXT_PUBLIC_PEER_HOST }}
-        run: |
-          if [ -z "$NEXT_PUBLIC_PEER_HOST" ]; then
-            echo "::error::Set the NEXT_PUBLIC_PEER_HOST Actions variable to your PeerServer host."
-            exit 1
-          fi
-
       - name: Build Tauri App & Publish Release
         uses: tauri-apps/tauri-action@v0
         env:

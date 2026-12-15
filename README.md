@@ -7,7 +7,7 @@ HushChat is a browser-first encrypted communication app built with **Rust / WebA
 ## 🚀 Key Features
 
 - **Peer-to-Peer Data & Media:** Encrypted messages, files, and audio/video calls use PeerJS WebRTC data and media connections.
-- **Channel-based Rooms:** PeerServer discovery finds peers in the same room; PeerJS WebRTC connections carry encrypted chat, file, and media traffic directly between peers.
+- **Channel-based Rooms:** PeerJS room anchors coordinate presence and peer introductions; WebRTC connections carry encrypted chat, file, and media traffic directly between peers.
 - **Persistent Key-based Contacts & DMs:** Long-term Ed25519 signing keys and X25519 Diffie-Hellman encryption keys with safety number verification and offline outbox queuing in IndexedDB.
 - **High-Performance Rust Core:** Cryptography, Triple-DH forward-secret session handshakes, Lamport clocks, message framing, and file chunk encryption handled in a high-security Rust core compiled to WebAssembly.
 - **E2E Encrypted Audio/Video Calls:** Peer-to-peer video, audio, and screen sharing in both rooms and DMs with mute indicators and spotlight layouts.
@@ -27,7 +27,7 @@ flowchart TD
         WASM --> Crypto["Ed25519 / X25519 / ChaCha20-Poly1305"]
     end
 
-    PeerBroker["Self-hosted PeerJS PeerServer (discovery + signaling)"]
+    PeerBroker["PeerJS Cloud / optional self-hosted PeerServer"]
 
     subgraph WebRTCMesh ["Direct WebRTC Mesh"]
         PeerA["Peer A"] <-->|"Encrypted data + WebRTC media"| PeerB["Peer B"]
@@ -35,7 +35,7 @@ flowchart TD
         PeerB <-->|"Encrypted data + WebRTC media"| PeerC["Peer C"]
     end
 
-    Core -.->|"WebRTC signaling only"| PeerBroker
+    Core <-->|"Room anchor + WebRTC signaling"| PeerBroker
     Core === WebRTCMesh
 ```
 
@@ -43,7 +43,7 @@ flowchart TD
 
 ## 🔒 Honest Constraints & Threat Model
 
-1. **Signaling & Discovery Visibility:** The self-hosted PeerServer lists active peer IDs for room discovery and brokers connection setup. Room IDs are represented by a hash prefix in PeerJS IDs. The server can observe presence and connection metadata, but encrypted messages/files and calls travel over WebRTC between peers.
+1. **Signaling & Broker Visibility:** PeerJS room anchors coordinate room presence and connection setup. PeerJS signaling can observe peer IDs and connection metadata, but encrypted messages/files and calls travel over WebRTC between peers.
 2. **STUN & TURN:** PeerJS WebRTC can connect directly or use configured TURN relays when required by the network. Relayed traffic may incur costs depending on the TURN provider.
 3. **Simultaneous Online Requirement:** In ephemeral rooms, messages exist only while peers are present. DMs queue in an IndexedDB outbox when contacts are offline.
 4. **IP Exposure & Privacy:** Direct WebRTC may reveal peer IP addresses; media relayed through TURN does not expose the direct peer connection.
@@ -72,7 +72,7 @@ npm install
 npm run dev
 ```
 
-Run a PeerJS PeerServer with peer discovery enabled. A Docker-ready server is provided in `peer-server/`:
+PeerJS Cloud is used by default; no host configuration is required. To use your own PeerServer instead, a server is provided in `peer-server/`:
 
 ```bash
 cd peer-server
@@ -80,9 +80,9 @@ npm ci
 PEER_KEY=peerjs PEER_PATH=/peerjs npm start
 ```
 
-For production, expose it over TLS (typically through a reverse proxy) and set `PEER_PROXIED=true` if it is behind that proxy. `allow_discovery` is enabled by the provided server.
+For production, expose it over TLS (typically through a reverse proxy) and set `PEER_PROXIED=true` if it is behind that proxy. Room anchors use ordinary PeerJS IDs, so peer-list discovery does not need to be enabled.
 
-Create `web/.env.local` with the public PeerServer connection settings (the host must not include a scheme):
+To override the default server, optionally set `web/.env.local` with its public connection settings (the host must not include a scheme):
 
 ```env
 NEXT_PUBLIC_PEER_HOST=peer.example.com
@@ -92,7 +92,7 @@ NEXT_PUBLIC_PEER_KEY=peerjs
 NEXT_PUBLIC_PEER_SECURE=true
 ```
 
-Set the same `NEXT_PUBLIC_PEER_*` values as GitHub Actions repository variables so Pages and Tauri builds embed the PeerServer configuration. The peer key is public and is included in client code.
+The same `NEXT_PUBLIC_PEER_*` settings may be added as GitHub Actions repository variables to use a custom server for Pages and Tauri builds. Leave them unset to use PeerJS Cloud. The peer key is public and is included in client code.
 
 ### 3. Build Static Export (and Tauri assets)
 ```bash

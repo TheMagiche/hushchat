@@ -341,7 +341,7 @@ export default function SettingsPage() {
           <div className="text-xs text-muted-foreground font-mono space-y-1 bg-background/50 p-3 rounded-xl border border-border">
             <p>Room discovery and signaling: PeerJS PeerServer</p>
             <p>Encrypted messages, files, and calls: PeerJS WebRTC</p>
-            <p>PeerJS signaling: {process.env.NEXT_PUBLIC_PEER_HOST || 'not configured'}</p>
+            <p>PeerJS signaling: {process.env.NEXT_PUBLIC_PEER_HOST || '0.peerjs.com'}</p>
             <p>Encryption: End-to-End ChaCha20-Poly1305 + Ed25519</p>
           </div>
         </div>

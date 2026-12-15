@@ -157,7 +157,7 @@ export default function DMClient() {
 
     transportRef.current = transport;
 
-    void transport.init(peerjsId, dmChannel).then(() => transport.joinRoom(dmChannel)).catch((error: unknown) => {
+    void transport.init(peerjsId).then(() => transport.joinRoom(dmChannel)).catch((error: unknown) => {
       console.error('Failed to initialize realtime transport:', error);
       toast.error(error instanceof Error ? error.message : 'Could not connect to realtime service.');
     });

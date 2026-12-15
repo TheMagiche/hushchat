@@ -22,6 +22,12 @@ interface ConnectionEntry {
   name?: string;
 }
 
+interface AnchorMember {
+  peerId: string;
+  userId: string;
+  name: string;
+}
+
 function toUint8Array(val: any): Uint8Array {
   if (!val) return new Uint8Array(0);
   if (val instanceof Uint8Array) return val;
@@ -48,18 +54,31 @@ function hashChannelId(id: string): string {
   return `${part1}${part2}`;
 }
 
-function roomPeerPrefix(roomId: string): string {
-  const channelId = roomId.startsWith('dm-')
-    ? `pcr-dm-${hashChannelId(roomId)}`
-    : `pcr-${roomId.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 24)}`;
-  return `pcr-${hashChannelId(channelId)}-`;
+function peerOptions() {
+  return {
+    key: process.env.NEXT_PUBLIC_PEER_KEY?.trim() || 'peerjs',
+    host: process.env.NEXT_PUBLIC_PEER_HOST || '0.peerjs.com',
+    port: Number(process.env.NEXT_PUBLIC_PEER_PORT) || 443,
+    path: process.env.NEXT_PUBLIC_PEER_PATH || '/',
+    secure: process.env.NEXT_PUBLIC_PEER_SECURE !== 'false',
+    config: {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:global.stun.twilio.com:3478' },
+      ],
+    },
+  };
 }
 
 export class MeshTransport {
   private peer: Peer | null = null;
-  private roomPeerPrefix: string | null = null;
-  private peerDiscoveryTimer: number | null = null;
-  private peerDiscoveryInFlight = false;
+  private peerConstructor: typeof Peer | null = null;
+  private anchorPeer: Peer | null = null;
+  private anchorConn: DataConnection | null = null;
+  private anchorMembers: Map<string, AnchorMember> = new Map();
+  private anchorConns: Set<DataConnection> = new Set();
+  private currentAnchorId: string | null = null;
+  private isAnchor = false;
   private connections: Map<string, ConnectionEntry> = new Map();
   private calls: Map<string, MediaConnection> = new Map();
   private pendingIncomingCalls: Map<string, MediaConnection> = new Map();
@@ -78,27 +97,13 @@ export class MeshTransport {
     private events: TransportEvents
   ) {}
 
-  public async init(peerjsId: string, roomId: string): Promise<void> {
+  public async init(peerjsId: string): Promise<void> {
     if (typeof window === 'undefined') return;
-    const host = process.env.NEXT_PUBLIC_PEER_HOST?.trim();
-    if (!host) throw new Error('Set NEXT_PUBLIC_PEER_HOST to a PeerServer with peer discovery enabled.');
 
-    const { default: PeerConstructor } = await import('peerjs');
+    const PeerConstructor = (await import('peerjs')).default;
     if (this.isDestroyed) return;
-    this.roomPeerPrefix = roomPeerPrefix(roomId);
-    const peer = new PeerConstructor(`${this.roomPeerPrefix}${peerjsId}`, {
-      key: process.env.NEXT_PUBLIC_PEER_KEY?.trim() || 'peerjs',
-      host,
-      port: Number(process.env.NEXT_PUBLIC_PEER_PORT) || 443,
-      path: process.env.NEXT_PUBLIC_PEER_PATH || '/',
-      secure: process.env.NEXT_PUBLIC_PEER_SECURE !== 'false',
-      config: {
-        iceServers: [
-          { urls: 'stun:stun.l.google.com:19302' },
-          { urls: 'stun:global.stun.twilio.com:3478' },
-        ],
-      },
-    });
+    this.peerConstructor = PeerConstructor;
+    const peer = new PeerConstructor(peerjsId, peerOptions());
     this.peer = peer;
 
     await new Promise<void>((resolve, reject) => {
@@ -134,9 +139,9 @@ export class MeshTransport {
 
   public async joinRoom(roomId: string, secret?: string) {
     if (this.isDestroyed) return;
-    if (this.roomPeerPrefix !== roomPeerPrefix(roomId)) {
-      throw new Error('Room ID does not match the initialized PeerJS transport.');
-    }
+    this.currentAnchorId = roomId.startsWith('dm-')
+      ? `pcr-dm-${hashChannelId(roomId)}`
+      : `pcr-${roomId.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 24)}`;
     if (secret) {
       const wasm = useChatStore.getState().wasm;
       if (wasm) {
@@ -148,15 +153,8 @@ export class MeshTransport {
       }
     }
 
-    if (!this.peer || !this.roomPeerPrefix) throw new Error('PeerJS transport has not been initialized.');
-    await this.discoverRoomPeers();
-    if (this.isDestroyed) return;
-    if (this.peerDiscoveryTimer !== null) window.clearInterval(this.peerDiscoveryTimer);
-    this.peerDiscoveryTimer = window.setInterval(() => {
-      void this.discoverRoomPeers().catch((error: unknown) => {
-        console.error('PeerJS room discovery failed:', error);
-      });
-    }, 5000);
+    if (!this.peer || !this.currentAnchorId) throw new Error('PeerJS transport has not been initialized.');
+    await this.tryClaimAnchor(this.currentAnchorId);
   }
 
   private setupIncomingHandlers() {
@@ -165,47 +163,117 @@ export class MeshTransport {
     this.peer.on('call', (call) => this.handleIncomingCall(call));
   }
 
-  private async discoverRoomPeers(): Promise<void> {
-    const peer = this.peer;
-    const prefix = this.roomPeerPrefix;
-    if (!peer || !prefix || this.isDestroyed || this.peerDiscoveryInFlight) return;
+  private async tryClaimAnchor(anchorId: string): Promise<void> {
+    if (this.isDestroyed || !this.peer || !this.peerConstructor) return;
 
-    this.peerDiscoveryInFlight = true;
-    try {
-      const peerIds = await new Promise<string[]>((resolve, reject) => {
-        const timeout = window.setTimeout(() => {
-          peer.off('error', onError);
-          reject(new Error('PeerJS peer discovery timed out.'));
-        }, 10000);
-        const onError = (error: Error) => {
-          window.clearTimeout(timeout);
-          peer.off('error', onError);
-          reject(new Error('PeerJS peer discovery failed. Ensure the PeerServer has allow_discovery enabled.', { cause: error }));
+    const anchor = new this.peerConstructor(anchorId, peerOptions());
+    anchor.on('open', () => {
+      if (this.isDestroyed) {
+        anchor.destroy();
+        return;
+      }
+      this.isAnchor = true;
+      this.anchorPeer = anchor;
+      if (this.peer) {
+        this.anchorMembers.set(this.peer.id, {
+          peerId: this.peer.id,
+          userId: this.wasmIdentity.userId(),
+          name: this.profileName,
+        });
+      }
+      this.setupAnchorHandlers(anchor);
+    });
+    anchor.on('error', (error) => {
+      console.warn('PeerJS room anchor error; joining existing room anchor:', error);
+      if (this.isDestroyed) return;
+      this.isAnchor = false;
+      this.connectToAnchor(anchorId);
+    });
+  }
+
+  private setupAnchorHandlers(anchor: Peer) {
+    anchor.on('connection', (connection) => {
+      this.anchorConns.add(connection);
+      connection.on('data', (rawData) => {
+        if (typeof rawData !== 'object' || rawData === null) return;
+        const data = rawData as { type?: string; peerId?: string; userId?: string; name?: string };
+        if (data.type !== 'RoomJoin' || !data.peerId) return;
+
+        void connection.send({
+          type: 'RoomMembers',
+          members: Array.from(this.anchorMembers.values()),
+        });
+
+        const member: AnchorMember = {
+          peerId: data.peerId,
+          userId: data.userId || `Peer-${data.peerId.slice(-4)}`,
+          name: data.name || `Peer-${data.peerId.slice(-4)}`,
         };
-        peer.once('error', onError);
-        try {
-          peer.listAllPeers((ids: unknown[]) => {
-            window.clearTimeout(timeout);
-            peer.off('error', onError);
-            if (!Array.isArray(ids)) {
-              reject(new Error('PeerServer returned an invalid peer discovery response.'));
-              return;
-            }
-            resolve(ids.filter((id): id is string => typeof id === 'string'));
-          });
-        } catch (error) {
-          window.clearTimeout(timeout);
-          peer.off('error', onError);
-          reject(error);
+        for (const existing of this.anchorConns) {
+          if (existing !== connection && existing.open) {
+            void existing.send({ type: 'RoomMemberJoined', member });
+          }
+        }
+        this.anchorMembers.set(member.peerId, member);
+        if (this.peer && member.peerId !== this.peer.id) {
+          this.connectToPeer(member.peerId, member.name);
         }
       });
 
-      for (const peerId of peerIds) {
-        if (peerId.startsWith(prefix) && peerId !== peer.id) this.connectToPeer(peerId);
+      connection.on('close', () => {
+        this.anchorConns.delete(connection);
+        const peerId = connection.peer;
+        if (!peerId || !this.anchorMembers.delete(peerId)) return;
+        for (const existing of this.anchorConns) {
+          if (existing.open) void existing.send({ type: 'RoomMemberLeft', peerId });
+        }
+      });
+    });
+  }
+
+  private connectToAnchor(anchorId: string) {
+    if (!this.peer || this.isDestroyed) return;
+
+    const connection = this.peer.connect(anchorId, { reliable: true });
+    this.anchorConn = connection;
+    connection.on('open', () => {
+      void connection.send({
+        type: 'RoomJoin',
+        peerId: this.peer?.id,
+        userId: this.wasmIdentity.userId(),
+        name: this.profileName,
+      });
+    });
+    connection.on('data', (rawData) => {
+      if (typeof rawData !== 'object' || rawData === null) return;
+      const data = rawData as {
+        type?: string;
+        members?: AnchorMember[];
+        member?: AnchorMember;
+      };
+      if (data.type === 'RoomMembers' && Array.isArray(data.members)) {
+        for (const member of data.members) {
+          if (member.peerId && member.peerId !== this.peer?.id) {
+            this.connectToPeer(member.peerId, member.name);
+          }
+        }
+      } else if (data.type === 'RoomMemberJoined' && data.member?.peerId && data.member.peerId !== this.peer?.id) {
+        this.connectToPeer(data.member.peerId, data.member.name);
       }
-    } finally {
-      this.peerDiscoveryInFlight = false;
-    }
+    });
+    connection.on('error', (error) => {
+      console.warn('PeerJS room anchor connection error:', error);
+    });
+    connection.on('close', () => {
+      if (this.anchorConn === connection) this.anchorConn = null;
+      if (!this.isDestroyed && this.currentAnchorId === anchorId) {
+        window.setTimeout(() => {
+          if (!this.isDestroyed && this.currentAnchorId === anchorId) {
+            void this.tryClaimAnchor(anchorId);
+          }
+        }, 1200);
+      }
+    });
   }
 
   private connectToPeer(peerId: string, expectedName?: string) {
@@ -832,12 +900,16 @@ export class MeshTransport {
     this.pendingCallInvites.clear();
     this.chunkedIncoming.clear();
     this.localCallStream = null;
-    if (this.peerDiscoveryTimer !== null) {
-      window.clearInterval(this.peerDiscoveryTimer);
-      this.peerDiscoveryTimer = null;
-    }
+    this.anchorConn?.close();
+    this.anchorConn = null;
+    this.anchorConns.forEach((connection) => connection.close());
+    this.anchorConns.clear();
+    this.anchorMembers.clear();
     this.peer?.destroy();
     this.peer = null;
-    this.roomPeerPrefix = null;
+    this.anchorPeer?.destroy();
+    this.anchorPeer = null;
+    this.currentAnchorId = null;
+    this.peerConstructor = null;
   }
 }

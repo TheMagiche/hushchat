@@ -148,7 +148,7 @@ export default function RoomClient() {
 
     transportRef.current = transport;
 
-    void transport.init(peerjsId, roomId).then(() => transport.joinRoom(roomId, secretKey)).then(() => {
+    void transport.init(peerjsId).then(() => transport.joinRoom(roomId, secretKey)).then(() => {
       if (joinedRoomSoundRef.current !== roomId) {
         joinedRoomSoundRef.current = roomId;
         playInteractionSound('navigate');

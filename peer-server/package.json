@@ -2,7 +2,7 @@
   "name": "hushchat-peer-server",
   "version": "1.0.0",
   "private": true,
-  "description": "PeerJS signaling and room-discovery server for HushChat",
+  "description": "PeerJS signaling server for HushChat",
   "scripts": {
     "start": "node server.js"
   },

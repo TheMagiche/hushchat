@@ -11,7 +11,6 @@ const server = PeerServer({
   path,
   key,
   proxied,
-  allow_discovery: true,
 });
 
 server.on('connection', (client) => {
