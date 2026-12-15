@@ -1,13 +1,13 @@
 # HushChat — Encrypted Realtime Communication App
 
-HushChat is a browser-first encrypted communication app built with **Rust / WebAssembly**, **@metered-ca/realtime**, **PeerJS**, **WebRTC**, **IndexedDB**, and **Next.js** (with native packaging via **Tauri v2**).
+HushChat is a browser-first encrypted communication app built with **Rust / WebAssembly**, **PeerJS**, **WebRTC**, **IndexedDB**, and **Next.js** (with native packaging via **Tauri v2**).
 
 ---
 
 ## 🚀 Key Features
 
 - **Peer-to-Peer Data & Media:** Encrypted messages, files, and audio/video calls use PeerJS WebRTC data and media connections.
-- **Channel-based Rooms:** Metered Realtime handles room presence and exchanges small PeerJS connection introductions; it does not carry chat, file, or media payloads.
+- **Channel-based Rooms:** PeerServer discovery finds peers in the same room; PeerJS WebRTC connections carry encrypted chat, file, and media traffic directly between peers.
 - **Persistent Key-based Contacts & DMs:** Long-term Ed25519 signing keys and X25519 Diffie-Hellman encryption keys with safety number verification and offline outbox queuing in IndexedDB.
 - **High-Performance Rust Core:** Cryptography, Triple-DH forward-secret session handshakes, Lamport clocks, message framing, and file chunk encryption handled in a high-security Rust core compiled to WebAssembly.
 - **E2E Encrypted Audio/Video Calls:** Peer-to-peer video, audio, and screen sharing in both rooms and DMs with mute indicators and spotlight layouts.
@@ -27,10 +27,7 @@ flowchart TD
         WASM --> Crypto["Ed25519 / X25519 / ChaCha20-Poly1305"]
     end
 
-    subgraph SignalingBroker ["Bootstrap & Signaling"]
-        Broker["Metered Realtime presence"]
-        PeerBroker["PeerJS signaling"]
-    end
+    PeerBroker["Self-hosted PeerJS PeerServer (discovery + signaling)"]
 
     subgraph WebRTCMesh ["Direct WebRTC Mesh"]
         PeerA["Peer A"] <-->|"Encrypted data + WebRTC media"| PeerB["Peer B"]
@@ -38,7 +35,6 @@ flowchart TD
         PeerB <-->|"Encrypted data + WebRTC media"| PeerC["Peer C"]
     end
 
-    Core <-->|"Room presence + PeerJS ID bootstrap"| Broker
     Core -.->|"WebRTC signaling only"| PeerBroker
     Core === WebRTCMesh
 ```
@@ -47,7 +43,7 @@ flowchart TD
 
 ## 🔒 Honest Constraints & Threat Model
 
-1. **Signaling & Broker Visibility:** Metered Realtime carries room presence and PeerJS ID introductions only. PeerJS signaling brokers connection setup; encrypted messages/files and calls travel over WebRTC between peers. Signaling services can observe connection metadata but not decrypted chat content.
+1. **Signaling & Discovery Visibility:** The self-hosted PeerServer lists active peer IDs for room discovery and brokers connection setup. Room IDs are represented by a hash prefix in PeerJS IDs. The server can observe presence and connection metadata, but encrypted messages/files and calls travel over WebRTC between peers.
 2. **STUN & TURN:** PeerJS WebRTC can connect directly or use configured TURN relays when required by the network. Relayed traffic may incur costs depending on the TURN provider.
 3. **Simultaneous Online Requirement:** In ephemeral rooms, messages exist only while peers are present. DMs queue in an IndexedDB outbox when contacts are offline.
 4. **IP Exposure & Privacy:** Direct WebRTC may reveal peer IP addresses; media relayed through TURN does not expose the direct peer connection.
@@ -76,15 +72,27 @@ npm install
 npm run dev
 ```
 
-Create `web/.env.local` with a Metered **publishable** Realtime key before starting the app:
+Run a PeerJS PeerServer with peer discovery enabled. A Docker-ready server is provided in `peer-server/`:
 
-```env
-NEXT_PUBLIC_METERED_API_KEY=pk_live_...
+```bash
+cd peer-server
+npm ci
+PEER_KEY=peerjs PEER_PATH=/peerjs npm start
 ```
 
-Enable `Send`, `Subscribe`, and `Presence` permissions for the key in the Metered dashboard. The key is used only for room presence and small PeerJS ID bootstrap messages; do not put a Metered secret key in the frontend.
+For production, expose it over TLS (typically through a reverse proxy) and set `PEER_PROXIED=true` if it is behind that proxy. `allow_discovery` is enabled by the provided server.
 
-PeerJS uses its public PeerServer by default. To use a self-hosted PeerServer, optionally set `NEXT_PUBLIC_PEER_HOST`, `NEXT_PUBLIC_PEER_PORT`, `NEXT_PUBLIC_PEER_PATH`, and `NEXT_PUBLIC_PEER_SECURE`.
+Create `web/.env.local` with the public PeerServer connection settings (the host must not include a scheme):
+
+```env
+NEXT_PUBLIC_PEER_HOST=peer.example.com
+NEXT_PUBLIC_PEER_PORT=443
+NEXT_PUBLIC_PEER_PATH=/peerjs
+NEXT_PUBLIC_PEER_KEY=peerjs
+NEXT_PUBLIC_PEER_SECURE=true
+```
+
+Set the same `NEXT_PUBLIC_PEER_*` values as GitHub Actions repository variables so Pages and Tauri builds embed the PeerServer configuration. The peer key is public and is included in client code.
 
 ### 3. Build Static Export (and Tauri assets)
 ```bash

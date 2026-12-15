@@ -67,12 +67,26 @@ jobs:
       - name: Verify Tauri Web Build Dependencies
         run: npm --prefix web exec -- next --version
 
+      - name: Validate PeerServer configuration
+        env:
+          NEXT_PUBLIC_PEER_HOST: ${{ vars.NEXT_PUBLIC_PEER_HOST }}
+        run: |
+          if [ -z "$NEXT_PUBLIC_PEER_HOST" ]; then
+            echo "::error::Set the NEXT_PUBLIC_PEER_HOST Actions variable to your PeerServer host."
+            exit 1
+          fi
+
       - name: Build Tauri App & Publish Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_BUILD: 'true'
           BASE_PATH: ''
+          NEXT_PUBLIC_PEER_HOST: ${{ vars.NEXT_PUBLIC_PEER_HOST }}
+          NEXT_PUBLIC_PEER_PORT: ${{ vars.NEXT_PUBLIC_PEER_PORT }}
+          NEXT_PUBLIC_PEER_PATH: ${{ vars.NEXT_PUBLIC_PEER_PATH }}
+          NEXT_PUBLIC_PEER_KEY: ${{ vars.NEXT_PUBLIC_PEER_KEY }}
+          NEXT_PUBLIC_PEER_SECURE: ${{ vars.NEXT_PUBLIC_PEER_SECURE }}
         with:
           # tauri-action skips GitHub Release uploads unless tagName is set.
           # Version tags keep their name; main / manual runs publish v__VERSION__.
