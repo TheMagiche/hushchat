@@ -46,7 +46,7 @@ function EmbedContent() {
 
     transportRef.current = transport;
 
-    void transport.init(peerjsId).then(() => transport.joinRoom(room)).then(() => {
+    void transport.init(peerjsId, room).then(() => transport.joinRoom(room)).then(() => {
       if (joinedRoomSoundRef.current !== room) {
         joinedRoomSoundRef.current = room;
         playInteractionSound('navigate');

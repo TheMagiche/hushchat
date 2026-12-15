@@ -107,6 +107,7 @@ export default function DMClient() {
 
     const wasmId = getWasmIdentity() || new wasm.WasmIdentity();
     const peerjsId = wasmId.generatePeerjsId();
+    const dmChannel = `dm-${[identity.userId, targetUserId].sort().join('-')}`;
     const transport = new MeshTransport(wasmId, identity.profileName, {
       onMessage: (msg) => {
         addMessage(msg);
@@ -156,11 +157,7 @@ export default function DMClient() {
 
     transportRef.current = transport;
 
-    void transport.init(peerjsId).then(() => {
-      // Deterministic DM rendezvous channel so both users meet
-      const dmChannel = `dm-${[identity.userId, targetUserId].sort().join('-')}`;
-      return transport.joinRoom(dmChannel);
-    }).catch((error: unknown) => {
+    void transport.init(peerjsId, dmChannel).then(() => transport.joinRoom(dmChannel)).catch((error: unknown) => {
       console.error('Failed to initialize realtime transport:', error);
       toast.error(error instanceof Error ? error.message : 'Could not connect to realtime service.');
     });

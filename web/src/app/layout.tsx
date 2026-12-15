@@ -5,7 +5,7 @@ import { SoundInteractions } from '@/components/SoundInteractions';
 
 export const metadata: Metadata = {
   title: 'HushChat — Serverless Encrypted P2P Chat',
-  description: 'Browser-first encrypted messaging, rooms, audio/video calls and file transfer powered by Rust, WASM, PeerJS, Metered Realtime, and WebRTC.',
+  description: 'Browser-first encrypted messaging, rooms, audio/video calls and file transfer powered by Rust, WASM, PeerJS, and WebRTC.',
 };
 
 export default function RootLayout({

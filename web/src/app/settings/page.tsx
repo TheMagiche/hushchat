@@ -339,9 +339,9 @@ export default function SettingsPage() {
             <h2 className="font-semibold text-sm">Signaling Broker</h2>
           </div>
           <div className="text-xs text-muted-foreground font-mono space-y-1 bg-background/50 p-3 rounded-xl border border-border">
-            <p>Room presence/bootstrap: Metered Realtime</p>
+            <p>Room discovery and signaling: PeerJS PeerServer</p>
             <p>Encrypted messages, files, and calls: PeerJS WebRTC</p>
-            <p>PeerJS signaling: {process.env.NEXT_PUBLIC_PEER_HOST || '0.peerjs.com'}</p>
+            <p>PeerJS signaling: {process.env.NEXT_PUBLIC_PEER_HOST || 'not configured'}</p>
             <p>Encryption: End-to-End ChaCha20-Poly1305 + Ed25519</p>
           </div>
         </div>

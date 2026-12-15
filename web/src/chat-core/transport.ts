@@ -1,4 +1,3 @@
-import { MeteredPeer, type RemotePeer } from '@metered-ca/realtime';
 import type Peer from 'peerjs';
 import type { DataConnection, MediaConnection } from 'peerjs';
 import { WasmSession, WasmIdentity } from '../wasm/pkg/peerchat_wasm';
@@ -49,9 +48,18 @@ function hashChannelId(id: string): string {
   return `${part1}${part2}`;
 }
 
+function roomPeerPrefix(roomId: string): string {
+  const channelId = roomId.startsWith('dm-')
+    ? `pcr-dm-${hashChannelId(roomId)}`
+    : `pcr-${roomId.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 24)}`;
+  return `pcr-${hashChannelId(channelId)}-`;
+}
+
 export class MeshTransport {
   private peer: Peer | null = null;
-  private metered: MeteredPeer | null = null;
+  private roomPeerPrefix: string | null = null;
+  private peerDiscoveryTimer: number | null = null;
+  private peerDiscoveryInFlight = false;
   private connections: Map<string, ConnectionEntry> = new Map();
   private calls: Map<string, MediaConnection> = new Map();
   private pendingIncomingCalls: Map<string, MediaConnection> = new Map();
@@ -70,15 +78,17 @@ export class MeshTransport {
     private events: TransportEvents
   ) {}
 
-  public async init(peerjsId: string): Promise<void> {
+  public async init(peerjsId: string, roomId: string): Promise<void> {
     if (typeof window === 'undefined') return;
-    const apiKey = process.env.NEXT_PUBLIC_METERED_API_KEY?.trim();
-    if (!apiKey) throw new Error('Set NEXT_PUBLIC_METERED_API_KEY to connect to Metered Realtime.');
+    const host = process.env.NEXT_PUBLIC_PEER_HOST?.trim();
+    if (!host) throw new Error('Set NEXT_PUBLIC_PEER_HOST to a PeerServer with peer discovery enabled.');
 
     const { default: PeerConstructor } = await import('peerjs');
     if (this.isDestroyed) return;
-    const peer = new PeerConstructor(peerjsId, {
-      host: process.env.NEXT_PUBLIC_PEER_HOST || '0.peerjs.com',
+    this.roomPeerPrefix = roomPeerPrefix(roomId);
+    const peer = new PeerConstructor(`${this.roomPeerPrefix}${peerjsId}`, {
+      key: process.env.NEXT_PUBLIC_PEER_KEY?.trim() || 'peerjs',
+      host,
       port: Number(process.env.NEXT_PUBLIC_PEER_PORT) || 443,
       path: process.env.NEXT_PUBLIC_PEER_PATH || '/',
       secure: process.env.NEXT_PUBLIC_PEER_SECURE !== 'false',
@@ -119,12 +129,14 @@ export class MeshTransport {
       peer.destroy();
       return;
     }
-    this.metered = new MeteredPeer({ apiKey });
     this.setupIncomingHandlers();
   }
 
   public async joinRoom(roomId: string, secret?: string) {
     if (this.isDestroyed) return;
+    if (this.roomPeerPrefix !== roomPeerPrefix(roomId)) {
+      throw new Error('Room ID does not match the initialized PeerJS transport.');
+    }
     if (secret) {
       const wasm = useChatStore.getState().wasm;
       if (wasm) {
@@ -136,43 +148,64 @@ export class MeshTransport {
       }
     }
 
-    let channelId: string;
-    if (roomId.startsWith('dm-')) {
-      channelId = `pcr-dm-${hashChannelId(roomId)}`;
-    } else {
-      const sanitized = roomId.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 24);
-      channelId = `pcr-${sanitized}`;
-    }
-    if (!this.metered) throw new Error('Realtime transport has not been initialized.');
-    await this.metered.join(channelId);
+    if (!this.peer || !this.roomPeerPrefix) throw new Error('PeerJS transport has not been initialized.');
+    await this.discoverRoomPeers();
+    if (this.isDestroyed) return;
+    if (this.peerDiscoveryTimer !== null) window.clearInterval(this.peerDiscoveryTimer);
+    this.peerDiscoveryTimer = window.setInterval(() => {
+      void this.discoverRoomPeers().catch((error: unknown) => {
+        console.error('PeerJS room discovery failed:', error);
+      });
+    }, 5000);
   }
 
   private setupIncomingHandlers() {
-    if (!this.peer || !this.metered) return;
+    if (!this.peer) return;
     this.peer.on('connection', (connection) => this.handleIncomingConnection(connection));
     this.peer.on('call', (call) => this.handleIncomingCall(call));
-
-    this.metered.on('peer-joined', ({ peer: remote }) => this.handlePeerJoin(remote));
-    this.metered.on('data', ({ data }) => {
-      if (typeof data !== 'object' || data === null) return;
-      const intro = data as { type?: string; peerjsId?: string; name?: string };
-      if (intro.type !== 'PeerJsIntro' || typeof intro.peerjsId !== 'string') return;
-      this.connectToPeer(intro.peerjsId, intro.name);
-    });
-    this.metered.on('error', ({ err }) => {
-      console.error('Metered Realtime bootstrap error:', err);
-    });
   }
 
-  private handlePeerJoin(remote: RemotePeer) {
-    if (this.isDestroyed || !this.peer?.id || !this.metered) return;
-    void this.metered.sendTo(remote.id, {
-      type: 'PeerJsIntro',
-      peerjsId: this.peer.id,
-      name: this.profileName,
-    }).catch((error: unknown) => {
-      console.warn('Failed to exchange PeerJS bootstrap details:', error);
-    });
+  private async discoverRoomPeers(): Promise<void> {
+    const peer = this.peer;
+    const prefix = this.roomPeerPrefix;
+    if (!peer || !prefix || this.isDestroyed || this.peerDiscoveryInFlight) return;
+
+    this.peerDiscoveryInFlight = true;
+    try {
+      const peerIds = await new Promise<string[]>((resolve, reject) => {
+        const timeout = window.setTimeout(() => {
+          peer.off('error', onError);
+          reject(new Error('PeerJS peer discovery timed out.'));
+        }, 10000);
+        const onError = (error: Error) => {
+          window.clearTimeout(timeout);
+          peer.off('error', onError);
+          reject(new Error('PeerJS peer discovery failed. Ensure the PeerServer has allow_discovery enabled.', { cause: error }));
+        };
+        peer.once('error', onError);
+        try {
+          peer.listAllPeers((ids: unknown[]) => {
+            window.clearTimeout(timeout);
+            peer.off('error', onError);
+            if (!Array.isArray(ids)) {
+              reject(new Error('PeerServer returned an invalid peer discovery response.'));
+              return;
+            }
+            resolve(ids.filter((id): id is string => typeof id === 'string'));
+          });
+        } catch (error) {
+          window.clearTimeout(timeout);
+          peer.off('error', onError);
+          reject(error);
+        }
+      });
+
+      for (const peerId of peerIds) {
+        if (peerId.startsWith(prefix) && peerId !== peer.id) this.connectToPeer(peerId);
+      }
+    } finally {
+      this.peerDiscoveryInFlight = false;
+    }
   }
 
   private connectToPeer(peerId: string, expectedName?: string) {
@@ -799,11 +832,12 @@ export class MeshTransport {
     this.pendingCallInvites.clear();
     this.chunkedIncoming.clear();
     this.localCallStream = null;
+    if (this.peerDiscoveryTimer !== null) {
+      window.clearInterval(this.peerDiscoveryTimer);
+      this.peerDiscoveryTimer = null;
+    }
     this.peer?.destroy();
     this.peer = null;
-    void this.metered?.close().catch((err: unknown) => {
-      console.error('Failed to close Metered Realtime bootstrap connection:', err);
-    });
-    this.metered = null;
+    this.roomPeerPrefix = null;
   }
 }
